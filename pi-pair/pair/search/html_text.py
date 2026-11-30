@@ -164,7 +164,11 @@ class _LiteParser(HTMLParser):
             url = self._unwrap(self._href)
             if url:
                 self.results.append(
-                    {"title": (text or url)[: self._title_cap], "url": url, "snippet": ""}
+                    {
+                        "title": (text or url)[: self._title_cap],
+                        "url": url,
+                        "snippet": "",
+                    }
                 )
         elif self._mode == "s" and self.results and not self.results[-1]["snippet"]:
             self.results[-1]["snippet"] = text[: self._snippet_cap]
@@ -224,7 +228,9 @@ def _stamp(value: str) -> str:
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone(timezone.utc)
     month = _MONTHS[parsed.month - 1]
-    return f"{month} {parsed.day}, {parsed.year} {parsed.hour:02d}:{parsed.minute:02d} UTC"
+    return (
+        f"{month} {parsed.day}, {parsed.year} {parsed.hour:02d}:{parsed.minute:02d} UTC"
+    )
 
 
 def _with_date(when: str, text: str, cap: int) -> str:

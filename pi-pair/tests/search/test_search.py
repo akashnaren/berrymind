@@ -559,6 +559,7 @@ class SearchParse(unittest.TestCase):
 def _keep(href: str) -> str:
     return href if str(href).startswith("https://") else ""
 
+
 _NEWS = """<?xml version="1.0"?>
 <rss><channel>
 <item>
@@ -618,6 +619,7 @@ _LITE = """
 <a class="result-link" href="https://example.com/nvda-news">NVDA news</a>
 <td class="result-snippet">Shares were higher.</td>
 """
+
 
 class FeedParsers(unittest.TestCase):
     def test_each_feed_body_becomes_sources(self):

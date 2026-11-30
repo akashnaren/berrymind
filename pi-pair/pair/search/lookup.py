@@ -460,8 +460,10 @@ def _providers(query: str) -> list[str]:
 
 
 def _news(query: str, opener, limit: int, deadline: float) -> list[dict]:
-    url = NEWS_URL + "?" + urlencode(
-        {"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"}
+    url = (
+        NEWS_URL
+        + "?"
+        + urlencode({"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"})
     )
     body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
     return parse_news_rss(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
