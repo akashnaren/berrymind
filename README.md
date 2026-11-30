@@ -9,9 +9,7 @@ I was curious whether AI can run on super cheap boards and stay useful.
 ## The boards I had
 
 I had three Raspberry Pis:
-pi4	about 8 GB	
-pi3	about 1 GB	
-pi2	about 1 GB	
+pi4	about 8 GB, pi3	about 1 GB, pi2	about 1 GB	
 
 I put all three boards in one vertical 3D Printed Server Rack Enclosure and connected them over a private network with Tailscale.
 
