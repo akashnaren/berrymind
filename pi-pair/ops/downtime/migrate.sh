@@ -53,4 +53,4 @@ systemctl --user daemon-reload
 
 echo "BerryMind downtime timers are enabled. Chat files were not moved."
 echo "Rollback:"
-echo "  cp ${ROLLBACK_DIR}/* ${UNIT_DIR}/ && systemctl --user daemon-reload && systemctl --user disable --now berrymind-downtime-start.timer berrymind-downtime-end.timer && systemctl --user enable --now openpi-downtime-start.timer openpi-downtime-end.timer"
+echo "  cp ${ROLLBACK_DIR}/* ${UNIT_DIR}/ && systemctl --user daemon-reload && systemctl --user disable --now berrymind-downtime-apply.service berrymind-downtime-start.timer berrymind-downtime-end.timer && systemctl --user enable --now openpi-downtime-start.timer openpi-downtime-end.timer"

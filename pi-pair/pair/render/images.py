@@ -20,7 +20,9 @@ from pair.search.lookup import _open_pinned, _pin_for, _PinHTTP, _PinHTTPS
 
 SEARCH_API = "https://en.wikipedia.org/w/api.php"
 SUMMARY_API = "https://en.wikipedia.org/api/rest_v1/page/summary/"
-USER_AGENT = "BerryMind/1.0 (local chat image cards; +https://github.com/akashnaren/raspberry-pi-fun)"
+USER_AGENT = (
+    "BerryMind/1.0 (local chat image cards; +https://github.com/akashnaren/berrymind)"
+)
 FETCH_TIMEOUT = 2.5
 JOB_BUDGET_S = 4.0
 MAX_CARDS = 4
@@ -546,6 +548,10 @@ def _resolve(fn, items: list, deadline: float) -> list:
 def _cards(payload: dict, opener) -> dict:
     question = _as_text(payload.get("question"), 500)
     answer = _as_text(payload.get("answer"), 4000)
+    from pair.turn.intent import CHAT, FOLLOW, decide
+
+    if decide(question, forced=False).intent in {CHAT, FOLLOW}:
+        return {"ok": True, "cards": []}
     sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
     deadline = time.monotonic() + max(0.05, float(JOB_BUDGET_S))
     found = candidates(question, answer, sources[:8])

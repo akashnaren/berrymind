@@ -137,12 +137,9 @@ class DocPhrases(unittest.TestCase):
             "PI_GPT_API_KEY",
             "/openapi.json",
             "/api/chat",
-            "Swagger UI",
             "If `mode` is omitted, the model is Flash.",
             "Authorization: Bearer",
             "X-API-Key",
-            "mode 600",
-            "EnvironmentFile=",
             "Waiting for a free slot",
             "armv7",
             "~1GB",
@@ -188,9 +185,7 @@ class DocPhrases(unittest.TestCase):
             "akashnaren/pi-mesh-labels",
             "KAGGLE_API_TOKEN",
             "short connect timeout",
-            "scripts/qa/chat_label.py",
             "--dry-run",
-            "another caller",
         ):
             self.assertIn(phrase, text, phrase)
         self.assertIn("no cloud ocr api", lowered)

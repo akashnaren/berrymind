@@ -30,7 +30,7 @@ from pair.routes.public_api import stamp
 from pair.routes.status import _claim_wait, listed_chat_models, mode_fields
 from pair.turn.abilities import tail_hints
 from pair.turn.moderate import moderate
-from pair.turn.search_ask import explicit_search, web_search_request
+from pair.turn.search_ask import should_lookup, web_search_request
 from pair.turn.shape import (
     GROUNDED_RULE,
     NO_RESULTS_RULE,
@@ -190,19 +190,15 @@ class ChatRoutes:
         self._ttft_ms = 0
         self._queue_t0 = None
 
-    def _arm_search(self, prompt: str, force: bool, mesh: bool) -> bool:
-        """On, or a missing flag, always searches. Explicit off uses an ask."""
+    def _arm_search(
+        self, prompt: str, force: bool, mesh: bool, prior: bool = False
+    ) -> bool:
+        """Search a fresh fact, or an explicit ask. Chat stays local."""
         from pair.turn.shape import user_question
 
-        if not mesh:
+        if not mesh or not should_lookup(prompt, force, prior=prior):
             return False
-        if force:
-            source = "user"
-        elif explicit_search(prompt):
-            source = "keyword"
-        else:
-            return False
-        self._decide_source = source
+        self._decide_source = "user" if force else "keyword"
         self._decide_label = "search"
         self._search_query = user_question(prompt).strip() or (prompt or "").strip()
         return True
@@ -487,7 +483,15 @@ class ChatRoutes:
             self, model, temperature, max_tokens
         )
         self._answer_cap = int(max_tokens or 0)
-        do_search = self._arm_search(prompt, force_search, mesh)
+        prior_turn = (
+            sum(
+                1
+                for message in messages
+                if isinstance(message, dict) and message.get("role") == "user"
+            )
+            > 1
+        )
+        do_search = self._arm_search(prompt, force_search, mesh, prior_turn)
         temperature = _cap_temperature(temperature, do_search)
         use_model = grounded is None
         slot = {"held": False, "waiting": False}

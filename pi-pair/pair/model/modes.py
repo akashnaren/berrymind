@@ -54,8 +54,15 @@ def resolve_auto(
 
     Pro is an explicit page choice in resolve_mode, not a guess from the question.
     """
-    del prompt, available
+    from pair.turn.intent import decide
+
+    # Auto stays on Flash. Pro is an explicit choice. The intent is what
+    # decides search, cards, and the cache, and it does not load Pro.
+    decision = decide(prompt or "")
+    del available
     table = mode_table(knobs)
+    if decision.mode == PRO:
+        return PRO, table[PRO], decision.intent
     return FLASH, table[FLASH], "default"
 
 

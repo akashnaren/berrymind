@@ -73,9 +73,21 @@ def _folded_table(table: dict[str, str]) -> dict[str, str]:
     return folded
 
 
+def _near_exact(text: str, key: str) -> bool:
+    """The whole line is the key, aside from case, space, and edge marks.
+
+    A sentence break inside the line is a different request, not a cache hit.
+    """
+    collapsed = " ".join((text or "").strip().lower().split())
+    core = collapsed.strip(" \t\r\n?!.,;:\"'")
+    if core != key:
+        return False
+    return not any(mark in core for mark in ".!?;:")
+
+
 def lookup(text: str, path: Path | None = None) -> str | None:
     key = normalize_key(text)
-    if not key:
+    if not key or not _near_exact(text, key):
         return None
     table = load_map(path)
     if key in table:
