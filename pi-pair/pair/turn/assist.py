@@ -250,6 +250,11 @@ _META = re.compile(
     re.I,
 )
 
+_HARDWARE_SELF = re.compile(
+    r"\braspberry\s+pis?\b|\bi(?:'m| am)\s+a\s+computer\b|\bon a computer\b",
+    re.I,
+)
+
 _INFRA = re.compile(
     r"\b(?:"
     r"private\s+(?:pi\s+)?mesh|"
@@ -339,11 +344,16 @@ def friendly_greeting(prompt: str) -> str:
         return "Good evening! How can I help?"
     if folded.startswith("hey"):
         return "Hey! How can I help?"
-    return "Hi! How can I help?"
+    return "Hi! What can I help you with?"
 
 
 def leaks_infra(text: str) -> bool:
     return bool(_INFRA.search(text or "") or _META.search(text or ""))
+
+
+def hardware_self(text: str) -> bool:
+    """True when a greeting introduced itself as the board or a computer."""
+    return bool(_HARDWARE_SELF.search(text or ""))
 
 
 def _drop_meta(prose: str) -> str:
@@ -395,7 +405,9 @@ def stream_release(text: str) -> str:
 def visible_canned(prompt: str, answer: str) -> str:
     """A stored greeting that talks about the mesh becomes a normal hello."""
     text = answer or ""
-    if is_casual_greeting(prompt) and (leaks_infra(text) or is_soft_refusal(text)):
+    if is_casual_greeting(prompt) and (
+        leaks_infra(text) or is_soft_refusal(text) or hardware_self(text)
+    ):
         return friendly_greeting(prompt)
     return text
 
@@ -404,7 +416,7 @@ def _usable(prompt: str, text: str) -> str:
     cleaned = scrub_reply(text or "")
     if not cleaned or is_soft_refusal(cleaned):
         return ""
-    if is_casual_greeting(prompt) and leaks_infra(cleaned):
+    if is_casual_greeting(prompt) and (leaks_infra(cleaned) or hardware_self(cleaned)):
         return ""
     return cleaned
 
@@ -426,6 +438,8 @@ def settle_reply(prompt: str, text: str, retry, ground=None) -> str:
     verdict = moderate(raw)
     if verdict.refused:
         return verdict.replacement
+    if is_casual_greeting(prompt) and hardware_self(raw):
+        return friendly_greeting(prompt)
     if not is_harmless_shape(prompt):
         if is_soft_refusal(raw):
             return raw

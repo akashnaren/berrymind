@@ -8,6 +8,12 @@ from unittest import mock
 from urllib.error import URLError
 
 import pair.search.lookup as search
+from pair.search.html_text import (
+    parse_ddg_page,
+    parse_hn_search,
+    parse_news_rss,
+    parse_wiki_search,
+)
 from pair.search.lookup import (
     DEFAULT_RESULTS,
     MAX_RESULTS,
@@ -85,7 +91,7 @@ class SearchParse(unittest.TestCase):
         def opener(request, timeout=None):
             url = request.full_url
             fetched.append(url)
-            if "duckduckgo.com/html" in url:
+            if "lite.duckduckgo.com/lite" in url:
                 return _Resp(FIXTURE)
             if url == "https://example.com/bench":
                 return _Resp(PAGE)
@@ -110,7 +116,7 @@ class SearchParse(unittest.TestCase):
 
     def test_login_wall_drops_page_text(self):
         def opener(request, timeout=None):
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 return _Resp(FIXTURE)
             wall = "<html><body><h1>Sign in</h1><label>Password</label>secret bench fact</body></html>"
             return _Resp(wall)
@@ -130,7 +136,7 @@ class SearchParse(unittest.TestCase):
 
     def test_instant_answer_when_html_is_empty(self):
         def opener(request, timeout=None):
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 return _Resp("<html></html>")
             if "api.duckduckgo.com" in request.full_url:
                 body = json.dumps(
@@ -158,7 +164,7 @@ class SearchParse(unittest.TestCase):
         def opener(request, timeout=None):
             url = request.full_url
             calls.append((url, timeout))
-            if "duckduckgo.com/html" in url:
+            if "lite.duckduckgo.com/lite" in url:
                 return _Resp(_many_html())
             raise AssertionError(url)
 
@@ -187,7 +193,7 @@ class SearchParse(unittest.TestCase):
 
     def test_hard_cap_and_explicit_limit(self):
         def opener(request, timeout=None):
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 return _Resp(_many_html())
             return _Resp("<html><body>page</body></html>")
 
@@ -226,7 +232,7 @@ class SearchParse(unittest.TestCase):
 
         def opener(request, timeout=None):
             url = request.full_url
-            if "duckduckgo.com/html" in url:
+            if "lite.duckduckgo.com/lite" in url:
                 return _Resp("<html></html>", headers={"Content-Type": "text/html"})
             if "api.duckduckgo.com" in url:
                 body = json.dumps(
@@ -257,7 +263,8 @@ class SearchParse(unittest.TestCase):
 
     def test_pi_timeouts_stay_one_fetch(self):
         self.assertEqual(SEARCH_TIMEOUT, 3)
-        self.assertLessEqual(SEARCH_TIMEOUT, 4)
+        self.assertEqual(search.TOTAL_BUDGET, 4.0)
+        self.assertLessEqual(SEARCH_TIMEOUT, search.TOTAL_BUDGET)
 
     def test_page_reads_block_private_ranges_and_cap_the_body(self):
         blocked = (
@@ -286,7 +293,7 @@ class SearchParse(unittest.TestCase):
         def opener(request, timeout=None):
             url = request.full_url
             fetched.append(url)
-            if "duckduckgo.com/html" in url:
+            if "lite.duckduckgo.com/lite" in url:
                 return _Resp(html)
             if url == "https://example.com/ok":
                 return page
@@ -314,7 +321,7 @@ class SearchParse(unittest.TestCase):
         def redirect(request, timeout=None):
             url = request.full_url
             fetched.append(url)
-            if "duckduckgo.com/html" in url:
+            if "lite.duckduckgo.com/lite" in url:
                 body = (
                     '<html><body><a class="result__a" href="https://example.com/go">Go</a>'
                     '<a class="result__snippet">out</a></body></html>'
@@ -350,7 +357,7 @@ class SearchParse(unittest.TestCase):
         def resolve(host):
             if host in records:
                 return list(records[host])
-            if host in ("html.duckduckgo.com", "api.duckduckgo.com"):
+            if host in ("lite.duckduckgo.com", "api.duckduckgo.com"):
                 return ["8.8.8.8"]
             raise AssertionError(host)
 
@@ -361,7 +368,7 @@ class SearchParse(unittest.TestCase):
 
         def opener(request, timeout=None):
             calls.append(request.full_url)
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 body = (
                     '<html><body><a class="result__a" href="https://inside.example/hid">Hidden</a>'
                     '<a class="result__snippet">no</a>'
@@ -383,7 +390,7 @@ class SearchParse(unittest.TestCase):
         def resolve(host):
             if host == "public.example":
                 return ["1.1.1.1", "2606:4700:4700::1111"]
-            if host == "html.duckduckgo.com":
+            if host == "lite.duckduckgo.com":
                 return ["8.8.8.8"]
             if host == "missing.example":
                 return []
@@ -396,7 +403,7 @@ class SearchParse(unittest.TestCase):
 
         def opener(request, timeout=None):
             seen.append((request.full_url, request.pinned_ip))
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 body = (
                     '<html><body><a class="result__a" href="https://public.example/bench">Bench</a>'
                     '<a class="result__snippet">a short snippet about the bench</a></body></html>'
@@ -413,7 +420,7 @@ class SearchParse(unittest.TestCase):
         self.assertEqual(
             seen,
             [
-                ("https://html.duckduckgo.com/html/?q=bench+height", "8.8.8.8"),
+                ("https://lite.duckduckgo.com/lite/?q=bench+height", "8.8.8.8"),
             ],
         )
 
@@ -442,7 +449,7 @@ class SearchParse(unittest.TestCase):
     def test_redirect_rechecks_resolved_addresses(self):
         def resolve(host):
             return {
-                "html.duckduckgo.com": ["8.8.8.8"],
+                "lite.duckduckgo.com": ["8.8.8.8"],
                 "public.example": ["1.1.1.1"],
                 "evil.example": ["10.9.9.9"],
                 "tail.example": ["100.64.0.2"],
@@ -454,7 +461,7 @@ class SearchParse(unittest.TestCase):
 
         def opener(request, timeout=None):
             seen.append((request.full_url, getattr(request, "pinned_ip", "")))
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 body = (
                     '<html><body><a class="result__a" href="https://public.example/go">Go</a>'
                     '<a class="result__snippet">out</a></body></html>'
@@ -491,7 +498,7 @@ class SearchParse(unittest.TestCase):
 
         def follow(request, timeout=None):
             seen.append((request.full_url, request.pinned_ip))
-            if "duckduckgo.com/html" in request.full_url:
+            if "lite.duckduckgo.com/lite" in request.full_url:
                 body = (
                     '<html><body><a class="result__a" href="https://public.example/go">Go</a>'
                     '<a class="result__snippet">out</a></body></html>'
@@ -547,3 +554,149 @@ class SearchParse(unittest.TestCase):
         body, _ctype = _fetch("https://v6only.example/w", v6, 1, 64)
         self.assertEqual(body, b"second")
         self.assertEqual(seen, ["2620:0:863:ed1a::1", "2606:4700:4700::1111"])
+
+
+def _keep(href: str) -> str:
+    return href if str(href).startswith("https://") else ""
+
+_NEWS = """<?xml version="1.0"?>
+<rss><channel>
+<item>
+<title>Nvidia shares rise - Reuters</title>
+<link>https://news.google.com/rss/articles/nvda-1</link>
+<pubDate>Mon, 30 Nov 2026 15:04:00 GMT</pubDate>
+<description>&lt;a href="https://news.google.com/rss/articles/nvda-1"&gt;NVDA last 142.10&lt;/a&gt;</description>
+</item>
+<item>
+<title>Chip rally - AP</title>
+<link>https://news.google.com/rss/articles/nvda-2</link>
+<pubDate>Mon, 30 Nov 2026 14:00:00 GMT</pubDate>
+<description>Broader chip shares moved.</description>
+</item>
+</channel></rss>
+"""
+
+_WIKI = json.dumps(
+    {
+        "pages": [
+            {
+                "key": "Raspberry_Pi",
+                "title": "Raspberry Pi",
+                "excerpt": 'A series of small <span class="searchmatch">computers</span>.',
+            },
+            {"key": "", "title": "", "excerpt": "skip"},
+        ]
+    }
+)
+
+_HN = json.dumps(
+    {
+        "hits": [
+            {
+                "title": "Raspberry Pi 5 notes",
+                "url": "https://example.com/pi5",
+                "story_text": "The new board shipped.",
+                "created_at": "2026-11-29T12:00:00.000Z",
+                "objectID": "11",
+            },
+            {
+                "title": "Pi cluster",
+                "url": "",
+                "story_text": "",
+                "created_at": "2026-11-28T08:30:00Z",
+                "objectID": "22",
+            },
+        ]
+    }
+)
+
+_LITE = """
+<a class="result-link" href="https://example.com/nvda">NVDA quote</a>
+<td class="result-snippet">Last close 141.20</td>
+<a class="result-link" href="https://example.com/login">Sign in</a>
+<td class="result-snippet">please sign in</td>
+<a class="result-link" href="https://example.com/nvda-news">NVDA news</a>
+<td class="result-snippet">Shares were higher.</td>
+"""
+
+class FeedParsers(unittest.TestCase):
+    def test_each_feed_body_becomes_sources(self):
+        cases = (
+            (
+                "news",
+                parse_news_rss,
+                _NEWS,
+                "https://news.google.com/rss/articles/nvda-1",
+                "NVDA last 142.10",
+                "Nov 30, 2026 15:04 UTC",
+            ),
+            (
+                "wiki",
+                parse_wiki_search,
+                _WIKI,
+                "https://en.wikipedia.org/wiki/Raspberry_Pi",
+                "A series of small computers.",
+                "",
+            ),
+            (
+                "hn",
+                parse_hn_search,
+                _HN,
+                "https://example.com/pi5",
+                "The new board shipped.",
+                "Nov 29, 2026 12:00 UTC",
+            ),
+            (
+                "ddg",
+                parse_ddg_page,
+                _LITE,
+                "https://example.com/nvda",
+                "Last close 141.20",
+                "",
+            ),
+        )
+        for name, parser, body, url, snippet, stamp in cases:
+            rows = parser(body, 5, _keep, 120, 240)
+            self.assertGreaterEqual(len(rows), 1, name)
+            self.assertEqual(rows[0]["url"], url, name)
+            self.assertIn(snippet, rows[0]["snippet"], name)
+            if stamp:
+                self.assertIn(stamp, rows[0]["snippet"], name)
+            self.assertNotIn("<", rows[0]["snippet"], name)
+        chopped = _NEWS[: _NEWS.rfind("</item>") + len("</item>")] + "<item><title>Cut"
+        self.assertEqual(len(parse_news_rss(chopped, 5, _keep, 120, 240)), 2)
+        wiki = parse_wiki_search(_WIKI, 5, _keep, 120, 240)
+        self.assertEqual(len(wiki), 1)
+        hn = parse_hn_search(_HN, 5, _keep, 120, 240)
+        self.assertEqual(hn[1]["url"], "https://news.ycombinator.com/item?id=22")
+
+    def test_lookup_uses_fixture_feeds_for_the_two_live_queries(self):
+        previous = search._resolve
+        search._resolve = lambda host: ["8.8.8.8"]
+
+        def opener(request, timeout=None):
+            self.assertEqual(request.get_header("User-agent"), search.USER_AGENT)
+            self.assertLessEqual(timeout, SEARCH_TIMEOUT)
+            url = request.full_url
+            if "news.google.com/rss/search" in url:
+                return _Resp(_NEWS, headers={"Content-Type": "application/rss+xml"})
+            if "lite.duckduckgo.com" in url:
+                return _Resp(_LITE)
+            if "hn.algolia.com" in url:
+                return _Resp(_HN, headers={"Content-Type": "application/json"})
+            if "wikipedia.org" in url:
+                return _Resp(_WIKI, headers={"Content-Type": "application/json"})
+            raise AssertionError(url)
+
+        try:
+            for query in ("latest Nvidia stock price", "raspberry pi news"):
+                result = lookup_web(query, opener=opener)
+                self.assertEqual(result["status"], "ok", query)
+                self.assertGreaterEqual(len(result["sources"]), 3, query)
+                blob = json.dumps(result)
+                self.assertNotIn("example.com/login", blob)
+                self.assertIn("Nov 30, 2026", result["context"])
+                hosts = {item["url"].split("/")[2] for item in result["sources"]}
+                self.assertGreaterEqual(len(hosts), 2, query)
+        finally:
+            search._resolve = previous

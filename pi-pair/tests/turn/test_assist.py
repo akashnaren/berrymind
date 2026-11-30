@@ -267,7 +267,9 @@ class Assist(unittest.TestCase):
     def test_hello_does_not_leak_the_mesh(self):
         stored = "Hello. Ready on the private Pi mesh."
         text = visible_canned("hello", stored)
-        self.assertEqual(text, "Hi! How can I help?")
+        self.assertEqual(text, "Hi! What can I help you with?")
+        odd = "I'm BerryMind, and I'm a Raspberry Pi on a computer."
+        self.assertEqual(settle_reply("Hello", odd, lambda: "no"), text)
         self.assertNotIn("mesh", text.lower())
         self.assertEqual(
             visible_canned("Hi!", "Hi. What can I help you with?"),

@@ -506,9 +506,16 @@ class PairHttp(unittest.TestCase):
         self.assertIn("/static/mesh.js", html)
         self.assertIn("<title>BerryMind</title>", html)
         self.assertNotIn("MicroAstra", html)
-        self.assertIn("/static/favicon.svg", html)
-        self.assertIn("/static/favicon-32.png", html)
-        self.assertIn("apple-touch-icon.png", html)
+        self.assertIn("/favicon.ico?v=2", html)
+        self.assertIn("/static/favicon.svg?v=2", html)
+        self.assertIn("/static/favicon-32.png?v=2", html)
+        self.assertIn("apple-touch-icon.png?v=2", html)
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/favicon.ico", timeout=5
+        ) as icon:
+            self.assertEqual(icon.status, 200)
+            self.assertIn("icon", icon.headers.get("content-type", ""))
+            self.assertGreater(len(icon.read()), 100)
         self.assertIn("BerryMind", html)
         self.assertIn('aria-label="Voice"', html)
         self.assertNotIn("jsdelivr", html)
