@@ -359,13 +359,13 @@ class TurnShape(unittest.TestCase):
         # 8 pairs of 130-token rows plus the 1859-character note. Four of
         # those rows are 520 tokens, so the budget sits that far under.
         self.assertEqual(row_tokens, 130)
-        self.assertEqual(pre, 2986)
-        self.assertEqual(pre - 4 * row_tokens, 2466)
+        self.assertEqual(pre, 2995)
+        self.assertEqual(pre - 4 * row_tokens, 2475)
         cases = (
             ("sources", pairs(30, 200), short_note, "", 2048, "", ""),
             ("summary", pairs(30, 200), "", summary, 2048, "", ""),
-            ("four-rows", long_history, long_note, "", 2466, "H03-", "H04-"),
-            ("deeper", long_history, long_note, "", 1850, "H08-", "H09-"),
+            ("four-rows", long_history, long_note, "", 2475, "H03-", "H04-"),
+            ("deeper", long_history, long_note, "", 1859, "H08-", "H09-"),
             ("eighty", pairs(80, 200), short_note, "", 2048, "", ""),
         )
         for name, history, notes, summary_text, limit, gone, kept in cases:

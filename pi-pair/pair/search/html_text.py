@@ -233,6 +233,15 @@ def _stamp(value: str) -> str:
     )
 
 
+def _day(value: str) -> str:
+    """Mon D, for a news attribution. Empty when the date does not parse."""
+    stamp = _stamp(value)
+    if not stamp:
+        return ""
+    month, day = stamp.split(",", 1)[0].split()
+    return f"{month} {int(day)}"
+
+
 def _with_date(when: str, text: str, cap: int) -> str:
     body = _clip(plain_text(unescape(text or ""), cap), cap)
     stamp = _stamp(when)
@@ -303,13 +312,28 @@ def parse_news_rss(
         fields = {_local(child.tag): child for child in list(node)}
         title = _node_text(fields.get("title"))
         link = _node_text(fields.get("link"))
-        snippet = _with_date(
-            _node_text(fields.get("pubDate")),
-            _node_text(fields.get("description")),
+        source_node = fields.get("source")
+        source_name = _clip(_node_text(source_node), 80)
+        source_url = ""
+        if source_node is not None:
+            source_url = str(source_node.attrib.get("url") or "")
+        href = unwrap(source_url) or link
+        snippet = _clip(
+            plain_text(unescape(_node_text(fields.get("description"))), snippet_cap),
             snippet_cap,
         )
-        row = _keep(title, link, snippet, unwrap, title_cap, snippet_cap)
+        row = _keep(title, href, snippet, unwrap, title_cap, snippet_cap)
         if row:
+            if source_name:
+                row["source"] = source_name
+                suffix = " - " + source_name
+                if row["title"].lower().endswith(suffix.lower()):
+                    trimmed = row["title"][: -len(suffix)].strip()
+                    if trimmed:
+                        row["title"] = trimmed
+            day = _day(_node_text(fields.get("pubDate")))
+            if day:
+                row["date"] = day
             rows.append(row)
         if len(rows) >= limit:
             break

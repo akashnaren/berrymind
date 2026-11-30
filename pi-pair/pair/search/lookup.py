@@ -28,6 +28,18 @@ from urllib.request import (
     build_opener,
 )
 
+from pair.search.answer import (
+    FORECAST_MISS,
+    pack_results,
+    pick_place,
+    quote_from_stooq,
+    quote_from_yahoo,
+    quote_miss,
+    quote_symbols,
+    render_quote,
+    render_weather,
+    weather_place,
+)
 from pair.search.html_text import (
     parse_ddg_page,
     parse_hn_search,
@@ -41,6 +53,10 @@ HN_URL = "https://hn.algolia.com/api/v1/search"
 DDG_LITE = "https://lite.duckduckgo.com/lite/"
 DDG_HTML = "https://html.duckduckgo.com/html/"
 INSTANT_URL = "https://api.duckduckgo.com/"
+GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
+STOOQ_URL = "https://stooq.com/q/l/"
 USER_AGENT = "BerryMind/1.0 (+https://github.com/akashnaren/berrymind)"
 # One feed fetch. The whole set has to finish inside the turn budget.
 SEARCH_TIMEOUT = 3
@@ -575,15 +591,134 @@ def _instant(query: str, opener, limit: int, deadline: float) -> list[dict]:
 
 
 def _pack(results: list[dict], limit: int) -> dict:
-    lines = ["Web search notes."]
-    sources = []
-    for item in results[:limit]:
-        title = item["title"][:TITLE_CAP] or item["url"]
-        url = item["url"]
-        snippet = item["snippet"][:SNIPPET_CAP]
-        sources.append({"title": title, "url": url})
-        lines.append(f"- {title} ({url}): {snippet}")
-    return {"status": "ok", "sources": sources, "context": "\n".join(lines)}
+    return pack_results(results, limit)
+
+
+def _weather(place: str, opener, deadline: float) -> dict:
+    """Open-Meteo forecast. A miss is a sentence, never a model guess."""
+    try:
+        geo_url = GEO_URL + "?" + urlencode({"name": place, "count": "5"})
+        body, _ctype = _fetch(geo_url, opener, _time_left(deadline), PAGE_READ_CAP)
+        geo = json.loads(body.decode("utf-8", "replace") or "{}")
+        picked = pick_place(geo.get("results") if isinstance(geo, dict) else [], place)
+        if not picked:
+            raise ValueError("no place")
+        forecast_url = (
+            FORECAST_URL
+            + "?"
+            + urlencode(
+                {
+                    "latitude": picked["latitude"],
+                    "longitude": picked["longitude"],
+                    "current": "temperature_2m,weather_code",
+                    "daily": (
+                        "temperature_2m_max,temperature_2m_min,"
+                        "precipitation_probability_max"
+                    ),
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "timezone": "auto",
+                    "forecast_days": "1",
+                }
+            )
+        )
+        body, _ctype = _fetch(forecast_url, opener, _time_left(deadline), PAGE_READ_CAP)
+        forecast = json.loads(body.decode("utf-8", "replace") or "{}")
+        text = render_weather(picked, forecast if isinstance(forecast, dict) else {})
+        if not text:
+            raise ValueError("empty forecast")
+    except Exception:
+        return {
+            "status": "failed",
+            "sources": [],
+            "context": "",
+            "answer": FORECAST_MISS,
+        }
+    name = str(picked.get("name") or place)
+    admin = str(picked.get("admin1") or "").strip()
+    label = f"{name}, {admin}" if admin else name
+    return {
+        "status": "ok",
+        "sources": [
+            {
+                "title": label,
+                "url": "https://open-meteo.com/",
+                "source": "Open-Meteo",
+            }
+        ],
+        "context": text,
+        "answer": text,
+    }
+
+
+def _quote_payload(meta: dict, source: str, url: str) -> dict | None:
+    text = render_quote(meta, source)
+    if not text:
+        return None
+    title = str(meta.get("shortName") or meta.get("symbol") or source)
+    return {
+        "status": "ok",
+        "sources": [{"title": title[:TITLE_CAP], "url": url, "source": source}],
+        "context": text,
+        "answer": text,
+    }
+
+
+def _yahoo(symbol: str, opener, deadline: float) -> dict | None:
+    url = YAHOO_URL + symbol + "?" + urlencode({"interval": "1d", "range": "1d"})
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    meta = quote_from_yahoo(_decode(body))
+    if not meta:
+        return None
+    page = "https://finance.yahoo.com/quote/" + symbol
+    return _quote_payload(meta, "Yahoo Finance", page)
+
+
+def _stooq(symbol: str, opener, deadline: float) -> dict | None:
+    url = (
+        STOOQ_URL
+        + "?"
+        + urlencode({"s": symbol, "f": "sd2t2ohlcv", "h": "", "e": "csv"})
+    )
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    meta = quote_from_stooq(_decode(body))
+    if not meta:
+        return None
+    return _quote_payload(meta, "Stooq", "https://stooq.com/q/?s=" + symbol)
+
+
+def _quote(symbols: tuple[str, str], opener, deadline: float) -> dict | None:
+    yahoo, stooq = symbols
+    for fetch in (
+        lambda: _yahoo(yahoo, opener, deadline),
+        lambda: _stooq(stooq, opener, deadline),
+    ):
+        try:
+            found = fetch()
+        except Exception:
+            found = None
+        if found is not None:
+            return found
+    return None
+
+
+def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
+    place = weather_place(query)
+    if place is not None:
+        return _weather(place, opener, deadline)
+    symbols = quote_symbols(query)
+    if symbols is None:
+        return None
+    quoted = _quote(symbols, opener, deadline)
+    if quoted is not None:
+        return quoted
+    try:
+        rows = _collect(query, opener, limit, deadline)
+    except Exception:
+        rows = []
+    packed = _pack(rows, min(limit, 2)) if rows else _failed()
+    packed["answer"] = quote_miss(packed.get("sources") or [])
+    return packed
 
 
 def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
@@ -599,7 +734,16 @@ def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
             return cached
     deadline = time.monotonic() + TOTAL_BUDGET
     try:
-        results = _collect(text, opener, count, deadline)
+        direct = _direct(text, opener, count, deadline)
+    except Exception:
+        direct = None
+    if direct is not None:
+        if cacheable:
+            _web_put(text, direct)
+        return direct
+    wide = min(MAX_RESULTS, max(count * 3, count))
+    try:
+        results = _collect(text, opener, wide, deadline)
     except Exception:
         results = []
     if not results and time.monotonic() < deadline:

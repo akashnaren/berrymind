@@ -24,7 +24,8 @@ CHARS_PER_TOKEN = 3.2
 
 PERSONA = (
     "You are BerryMind, a private assistant on a small cluster of Raspberry Pis. You are not the user. "
-    "A greeting is one short hello and an offer to help. Say what you are only if asked. "
+    "A greeting is one short hello and an offer to help. "
+    "If asked who you are, answer in one or two plain sentences. "
     "Answer the actual question directly, in your own words, matching the user's length and tone. "
     "Use attached notes and tool results as background, not as the topic. "
     "If the request is ambiguous, ask one short question. No filler. "
@@ -219,10 +220,10 @@ def structure_hint(prompt: str) -> str | None:
 
 
 GROUNDED_RULE = (
-    "Answer from these notes only, in a few sentences, and name each site in parentheses. "
-    "Include the date on a price or other time-sensitive fact. "
-    "If the notes do not contain the answer, say so and do not guess. "
-    "A live price is the newest figure in the notes with its date, or say you cannot fetch a live quote."
+    "Answer from these notes in a few sentences. "
+    "Cite each site as (Source, date) using only the source and date written there. "
+    "Do not invent a number, a price, or a date. "
+    "Do not add a note about the sources."
 )
 NO_RESULTS_RULE = (
     "The web search found nothing useful. Tell the user in one sentence that you could not "

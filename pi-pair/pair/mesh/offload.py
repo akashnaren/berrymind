@@ -104,7 +104,11 @@ def _valid_search(raw: bytes) -> dict | None:
     context = data.get("context")
     if not isinstance(sources, list) or not isinstance(context, str):
         return None
-    return {"status": status, "sources": sources, "context": context}
+    found = {"status": status, "sources": sources, "context": context}
+    answer = data.get("answer")
+    if isinstance(answer, str) and answer.strip():
+        found["answer"] = answer.strip()
+    return found
 
 
 def _http_post(

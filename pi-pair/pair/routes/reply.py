@@ -22,6 +22,7 @@ from pair.routes.chat import (
 from pair.routes.memory import _memory_prompt
 from pair.routes.search import _searched, _source_count
 from pair.routes.status import _claim_wait, mode_fields
+from pair.search.answer import ground_reply, settle_search
 from pair.turn.abilities import (
     JSON_RETRY,
     clean_reply,
@@ -238,6 +239,7 @@ class ReplyRoutes:
             context=getattr(self, "_local_context", ""),
             have_tools=_searched(search_note),
         )
+        content = ground_reply(content, search_note)
         cut = (getattr(self, "_usage", {}) or {}).get("done_reason") == "length"
         content = mend_cut_tail(content, cut)
         if not str(content).strip():
@@ -416,7 +418,9 @@ class ReplyRoutes:
             safe_write(self, f"data: {json.dumps(err)}\n\n".encode(), flush=True)
             safe_write(self, b"data: [DONE]\n\n", flush=True)
             return
-        grounded = ready_answer
+        grounded, max_tokens = settle_search(
+            prompt, search_note, max_tokens, ready_answer
+        )
         answer_extra = dict(think_extra or {})
         if search_note:
             answer_extra["pi_search"] = search_note["status"]
@@ -716,6 +720,7 @@ class ReplyRoutes:
                     context=getattr(self, "_local_context", ""),
                     have_tools=_searched(search_note),
                 )
+                shown = ground_reply(shown, search_note)
                 visible = "\n".join(
                     line for line in streamed.splitlines() if line.strip()
                 ).strip()
