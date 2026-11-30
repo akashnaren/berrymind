@@ -23,7 +23,8 @@ ATTACH_MARK = "\n\n---\n"
 CHARS_PER_TOKEN = 3.2
 
 PERSONA = (
-    "You are BerryMind on a Raspberry Pi. You are not the user. "
+    "You are BerryMind, a private assistant on a small cluster of Raspberry Pis. You are not the user. "
+    "A greeting is one short hello and an offer to help. Say what you are only if asked. "
     "Answer the actual question directly, in your own words, matching the user's length and tone. "
     "Use attached notes and tool results as background, not as the topic. "
     "If the request is ambiguous, ask one short question. No filler. "
@@ -218,9 +219,10 @@ def structure_hint(prompt: str) -> str | None:
 
 
 GROUNDED_RULE = (
-    "Use these notes as background and answer the user's question in your own words. "
-    "Do not make the notes the topic. If they do not help, say so in one sentence "
-    "and do not guess a name, job title, role, date, or number."
+    "Answer from these notes only, in a few sentences, and name each site in parentheses. "
+    "Include the date on a price or other time-sensitive fact. "
+    "If the notes do not contain the answer, say so and do not guess. "
+    "A live price is the newest figure in the notes with its date, or say you cannot fetch a live quote."
 )
 NO_RESULTS_RULE = (
     "The web search found nothing useful. Tell the user in one sentence that you could not "

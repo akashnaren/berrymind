@@ -1,13 +1,19 @@
 """Local public lookup for a canned-map miss. Stdlib only. No API key.
 
 pi4 calls this when pi2's search HTTP is down. pi2's /v1/search calls it directly.
-Neither path decodes. HTML parsing lives in search_html. Address pinning stays here.
+Neither path decodes. Feed parsing lives in html_text. Address pinning stays here.
+
+Fresh lines ask Google News and DuckDuckGo lite. A topic asks Wikipedia and
+DuckDuckGo lite. A technical line also asks Hacker News. The instant-answer
+API is only used when those feeds return nothing. Every hop uses the same
+honest user agent. Each fetch is capped at 3s and the set at 4s.
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import re
 import socket
 import threading
 import time
@@ -22,16 +28,23 @@ from urllib.request import (
     build_opener,
 )
 
-from pair.search.html_text import parse_result_page
-
-SEARCH_URL = "https://html.duckduckgo.com/html/"
-INSTANT_URL = "https://api.duckduckgo.com/"
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+from pair.search.html_text import (
+    parse_ddg_page,
+    parse_hn_search,
+    parse_news_rss,
+    parse_wiki_search,
 )
-# One DuckDuckGo fetch. Snippets only, so a slow page cannot stall the turn.
+
+NEWS_URL = "https://news.google.com/rss/search"
+WIKI_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
+HN_URL = "https://hn.algolia.com/api/v1/search"
+DDG_LITE = "https://lite.duckduckgo.com/lite/"
+DDG_HTML = "https://html.duckduckgo.com/html/"
+INSTANT_URL = "https://api.duckduckgo.com/"
+USER_AGENT = "BerryMind/1.0 (+https://github.com/akashnaren/berrymind)"
+# One feed fetch. The whole set has to finish inside the turn budget.
 SEARCH_TIMEOUT = 3
+TOTAL_BUDGET = 4.0
 QUERY_CAP = 240
 DEFAULT_RESULTS = 3
 MAX_RESULTS = 10
@@ -42,6 +55,58 @@ MAX_REDIRECTS = 2
 # CGNAT, including Tailscale. Python 3.12 does not mark this range private.
 _CGNAT = ip_network("100.64.0.0/10")
 _LOGIN = {"login", "signin", "sign-in", "auth"}
+_FRESH = frozenset(
+    {
+        "latest",
+        "news",
+        "today",
+        "tonight",
+        "yesterday",
+        "weather",
+        "forecast",
+        "price",
+        "prices",
+        "stock",
+        "stocks",
+        "score",
+        "scores",
+        "current",
+        "breaking",
+    }
+)
+_TECH = frozenset(
+    {
+        "github",
+        "python",
+        "linux",
+        "kernel",
+        "npm",
+        "rust",
+        "javascript",
+        "typescript",
+        "compiler",
+        "programming",
+        "stackoverflow",
+        "raspberry",
+        "code",
+        "bug",
+        "cve",
+    }
+)
+_KNOWLEDGE_HEADS = (
+    "what is",
+    "what's",
+    "who is",
+    "who's",
+    "explain",
+    "define",
+    "describe",
+    "how does",
+    "why is",
+    "why do",
+    "tell me about",
+)
+_WORD = re.compile(r"[a-z0-9]+")
 
 
 class _NoFollow(HTTPRedirectHandler):
@@ -328,38 +393,39 @@ def _open(request, timeout: float, opener):
     return _OPENER.open(request, timeout=timeout)
 
 
-def _fetch(url: str, opener, timeout: float, cap: int) -> tuple[bytes, str]:
+def _fetch(url: str, opener, timeout: float, cap: int, data=None) -> tuple[bytes, str]:
     current = url
     redirects = 0
     while True:
-        response = _open_pinned(
-            current,
-            lambda target=current: Request(
-                target,
-                headers={
-                    "User-Agent": USER_AGENT,
-                    "Accept": "text/html,text/plain,application/json",
-                },
-            ),
-            opener,
-            timeout,
-        )
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html,application/rss+xml,application/xml,application/json,text/plain,*/*",
+        }
+        payload = None
+        if data is not None and redirects == 0:
+            payload = urlencode(data).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+
+        def build(target=current, payload=payload, headers=headers):
+            return Request(target, data=payload, headers=headers)
+
+        response = _open_pinned(current, build, opener, timeout)
         status = getattr(response, "status", None)
         if status is None:
             status = getattr(response, "code", 200)
-        headers = getattr(response, "headers", {}) or {}
+        headers_out = getattr(response, "headers", {}) or {}
         if status in (301, 302, 303, 307, 308):
-            loc = _header(headers, "Location")
+            loc = _header(headers_out, "Location")
             _close(response)
             if not loc or redirects >= MAX_REDIRECTS:
                 raise ValueError("redirect")
             current = urljoin(current, loc)
             redirects += 1
             continue
-        if status >= 400:
+        if status != 200:
             _close(response)
             raise ValueError("http")
-        ctype = _header(headers, "Content-Type").split(";")[0].strip().lower()
+        ctype = _header(headers_out, "Content-Type").split(";")[0].strip().lower()
         try:
             body = _read_capped(response, cap)
         finally:
@@ -367,17 +433,112 @@ def _fetch(url: str, opener, timeout: float, cap: int) -> tuple[bytes, str]:
         return body, ctype
 
 
-def _parse_results(page: str, limit: int) -> list[dict]:
-    return parse_result_page(page, limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
+def _decode(body: bytes) -> str:
+    return body.decode("utf-8", "replace")
 
 
-def _search_html(query: str, opener, limit: int) -> list[dict]:
-    url = SEARCH_URL + "?" + urlencode({"q": query})
-    body, _ctype = _fetch(url, opener, SEARCH_TIMEOUT, PAGE_READ_CAP)
-    return _parse_results(body.decode("utf-8", "replace"), limit)
+def _time_left(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0.05:
+        raise TimeoutError("budget")
+    return min(float(SEARCH_TIMEOUT), left)
 
 
-def _instant(query: str, opener, limit: int) -> list[dict]:
+def _providers(query: str) -> list[str]:
+    """News first for a fresh fact, Wikipedia for a topic, HN added for tech."""
+    folded = " ".join((query or "").lower().split())
+    words = set(_WORD.findall(folded))
+    if words & _FRESH:
+        names = ["news", "ddg"]
+    elif folded.startswith(_KNOWLEDGE_HEADS):
+        names = ["wiki", "ddg"]
+    else:
+        names = ["ddg"]
+    if words & _TECH:
+        names.append("hn")
+    return names
+
+
+def _news(query: str, opener, limit: int, deadline: float) -> list[dict]:
+    url = (
+        NEWS_URL
+        + "?"
+        + urlencode({"q": query, "hl": "en-US", "gl": "US", "ceid": "US:en"})
+    )
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    return parse_news_rss(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
+
+
+def _wiki(query: str, opener, limit: int, deadline: float) -> list[dict]:
+    url = WIKI_URL + "?" + urlencode({"q": query, "limit": "5"})
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    return parse_wiki_search(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
+
+
+def _hn(query: str, opener, limit: int, deadline: float) -> list[dict]:
+    url = HN_URL + "?" + urlencode({"query": query})
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    return parse_hn_search(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
+
+
+def _ddg(query: str, opener, limit: int, deadline: float) -> list[dict]:
+    """Lite GET. HTML POST only when that GET fails, which is the bot wall."""
+    url = DDG_LITE + "?" + urlencode({"q": query})
+    try:
+        body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    except Exception:
+        if deadline - time.monotonic() <= 0.4:
+            return []
+        try:
+            body, _ctype = _fetch(
+                DDG_HTML, opener, _time_left(deadline), PAGE_READ_CAP, {"q": query}
+            )
+        except Exception:
+            return []
+    return parse_ddg_page(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
+
+
+_FEEDS = {"news": _news, "wiki": _wiki, "hn": _hn, "ddg": _ddg}
+
+
+def _collect(query: str, opener, limit: int, deadline: float) -> list[dict]:
+    names = _providers(query)
+    box: dict[str, list] = {}
+
+    def run(name: str) -> None:
+        try:
+            box[name] = _FEEDS[name](query, opener, limit, deadline)
+        except Exception:
+            box[name] = []
+
+    if len(names) == 1:
+        run(names[0])
+    else:
+        threads = [
+            threading.Thread(target=run, args=(name,), daemon=True) for name in names
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            thread.join(left)
+    found: list[dict] = []
+    seen: set[str] = set()
+    for name in names:
+        for item in box.get(name) or []:
+            url = str(item.get("url") or "")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            found.append(item)
+            if len(found) >= limit:
+                return found
+    return found
+
+
+def _instant(query: str, opener, limit: int, deadline: float) -> list[dict]:
     url = (
         INSTANT_URL
         + "?"
@@ -385,7 +546,7 @@ def _instant(query: str, opener, limit: int) -> list[dict]:
             {"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"}
         )
     )
-    body, _ctype = _fetch(url, opener, SEARCH_TIMEOUT, PAGE_READ_CAP)
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
     data = json.loads(body.decode("utf-8", "replace") or "{}")
     found: list[dict] = []
     abstract = str(data.get("AbstractText") or "").strip()
@@ -436,13 +597,14 @@ def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
         cached = _web_get(text)
         if cached is not None:
             return cached
+    deadline = time.monotonic() + TOTAL_BUDGET
     try:
-        results = _search_html(text, opener, count)
+        results = _collect(text, opener, count, deadline)
     except Exception:
         results = []
-    if not results:
+    if not results and time.monotonic() < deadline:
         try:
-            results = _instant(text, opener, count)
+            results = _instant(text, opener, count, deadline)
         except Exception:
             results = []
     if not results:

@@ -65,6 +65,12 @@ class Handler(
         if self._guard():
             return
         path = self.path.split("?")[0]
+        if path == "/favicon.ico":
+            icon = STATIC_DIR / "favicon.ico"
+            stat = icon.stat()
+            key = (path, stat.st_mtime_ns, stat.st_size, self._wants_gzip())
+            self._send_cached("image/x-icon", key, icon.read_bytes)
+            return
         if path in ("/", "/index.html"):
             page = STATIC_DIR / "index.html"
             stat = page.stat()
