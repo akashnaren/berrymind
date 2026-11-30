@@ -1,0 +1,462 @@
+"""Deterministic weather, quotes, and grounded news lines. No network.
+
+The lookup fetches the JSON. This module only classifies a question and
+turns a fixture or a response body into the sentence the page shows.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+NEWS_PREDICT = 120
+NOTE_SNIPPET = 160
+IDENTITY = (
+    "I'm BerryMind, a private assistant running on a small cluster of "
+    "Raspberry Pis. Ask me anything."
+)
+QUOTE_MISS = "I couldn't get a live quote right now."
+FORECAST_MISS = "I couldn't get the forecast right now."
+
+_WHO = re.compile(r"^(?:who|what) are you(?: anyway)?[?!.]*$", re.I)
+_WEATHER = re.compile(r"\b(?:weather|forecast)\b", re.I)
+_CASUAL = re.compile(
+    r"\b(?:nice|lovely|beautiful|good|bad|great)\s+weather\b|\bweather\s+on\b",
+    re.I,
+)
+_PLACE = re.compile(
+    r"\b(?:what'?s|what is|whats|the|today|tonight|tomorrow|now|current|"
+    r"please|weather|forecast|like|in|for|at|this|week|how|is|it|going|"
+    r"to|be|tell|me|about|show|latest)\b",
+    re.I,
+)
+_QUOTE_WORD = re.compile(
+    r"\b(?:price|prices|quote|stock|stocks|share|shares|crypto)\b",
+    re.I,
+)
+_NEWS_WORD = re.compile(r"\b(?:news|headline|headlines)\b", re.I)
+_FACT = re.compile(
+    r"\$\s?\d[\d,]*(?:\.\d+)?"
+    r"|\d+\.\d+"
+    r"|\b\d{2,}\b"
+    r"|\d+\s?%"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\b",
+    re.I,
+)
+_NOTE_LINE = re.compile(r"^\s*note\s*:", re.I)
+_MONTHS = (
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+# Yahoo symbol, then the Stooq symbol used only when Yahoo returns nothing.
+_NAMES = {
+    "nvidia": ("NVDA", "nvda.us"),
+    "nvda": ("NVDA", "nvda.us"),
+    "apple": ("AAPL", "aapl.us"),
+    "aapl": ("AAPL", "aapl.us"),
+    "microsoft": ("MSFT", "msft.us"),
+    "msft": ("MSFT", "msft.us"),
+    "google": ("GOOGL", "googl.us"),
+    "alphabet": ("GOOGL", "googl.us"),
+    "googl": ("GOOGL", "googl.us"),
+    "amazon": ("AMZN", "amzn.us"),
+    "amzn": ("AMZN", "amzn.us"),
+    "meta": ("META", "meta.us"),
+    "tesla": ("TSLA", "tsla.us"),
+    "tsla": ("TSLA", "tsla.us"),
+    "bitcoin": ("BTC-USD", "btc.v"),
+    "btc": ("BTC-USD", "btc.v"),
+    "ethereum": ("ETH-USD", "eth.v"),
+    "eth": ("ETH-USD", "eth.v"),
+}
+
+
+def identity_line(prompt: str) -> str:
+    if _WHO.match(" ".join((prompt or "").split())):
+        return IDENTITY
+    return ""
+
+
+def weather_place(query: str) -> str | None:
+    """Place to forecast, or None when this is not a forecast question."""
+    text = " ".join((query or "").split())
+    if not text or not _WEATHER.search(text) or _CASUAL.search(text):
+        return None
+    place = _PLACE.sub(" ", text)
+    place = re.sub(r"[?!.]+", " ", place)
+    place = " ".join(place.split())
+    return place or "Fremont"
+
+
+def quote_symbols(query: str) -> tuple[str, str] | None:
+    """(Yahoo symbol, Stooq symbol) for a stock or crypto price question."""
+    raw = " ".join((query or "").split())
+    folded = raw.lower()
+    if not raw or not _QUOTE_WORD.search(folded):
+        return None
+    for name, pair in _NAMES.items():
+        if re.search(rf"\b{re.escape(name)}\b", folded):
+            return pair
+    ticker = re.search(r"\b([A-Z]{1,5})\b", raw)
+    if ticker and re.search(
+        r"\b(?:stock|stocks|share|shares|price|prices|quote)\b", folded
+    ):
+        symbol = ticker.group(1)
+        return symbol, symbol.lower() + ".us"
+    return None
+
+
+def pick_place(results, asked: str) -> dict | None:
+    """US match first. Bare Fremont is Fremont, California."""
+    rows = [
+        row
+        for row in results or []
+        if isinstance(row, dict) and row.get("latitude") is not None
+    ]
+    if not rows:
+        return None
+    us = [row for row in rows if str(row.get("country_code") or "").upper() == "US"]
+    pool = us or rows
+    if asked.strip().lower() == "fremont":
+        for row in pool:
+            name = str(row.get("name") or "").lower()
+            admin = str(row.get("admin1") or "").lower()
+            if name == "fremont" and admin == "california":
+                return row
+    return pool[0]
+
+
+def condition_words(code) -> str:
+    try:
+        number = int(code)
+    except (TypeError, ValueError):
+        return "unknown conditions"
+    if number == 0:
+        return "clear"
+    if number == 1:
+        return "mainly clear"
+    if number == 2:
+        return "partly cloudy"
+    if number == 3:
+        return "overcast"
+    if number in (45, 48):
+        return "foggy"
+    if 51 <= number <= 57:
+        return "drizzle"
+    if 61 <= number <= 67:
+        return "rain"
+    if 71 <= number <= 77:
+        return "snow"
+    if 80 <= number <= 82:
+        return "rain showers"
+    if number in (85, 86):
+        return "snow showers"
+    if 95 <= number <= 99:
+        return "a thunderstorm"
+    return "unknown conditions"
+
+
+def _whole(value) -> str:
+    try:
+        return str(int(round(float(value))))
+    except (TypeError, ValueError):
+        return ""
+
+
+def _money(value, hint: int) -> str:
+    places = hint if 0 <= hint <= 6 else 2
+    try:
+        return f"{float(value):,.{places}f}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def render_weather(place: dict, forecast: dict) -> str:
+    """One sentence from an Open-Meteo forecast. Empty when the temp is missing."""
+    current = forecast.get("current") if isinstance(forecast, dict) else None
+    if not isinstance(current, dict):
+        return ""
+    temp = _whole(current.get("temperature_2m"))
+    if not temp:
+        return ""
+    name = str((place or {}).get("name") or "There").strip() or "There"
+    admin = str((place or {}).get("admin1") or "").strip()
+    where = f"{name}, {admin}" if admin else name
+    words = condition_words(current.get("weather_code"))
+    daily = forecast.get("daily") if isinstance(forecast.get("daily"), dict) else {}
+    highs = daily.get("temperature_2m_max") or []
+    lows = daily.get("temperature_2m_min") or []
+    rains = daily.get("precipitation_probability_max") or []
+    high = _whole(highs[0]) if highs else ""
+    low = _whole(lows[0]) if lows else ""
+    rain = _whole(rains[0]) if rains else ""
+    sentence = f"{where}: {temp}°F and {words}."
+    extra = []
+    if high != "" and low != "":
+        extra.append(f"high {high}°F, low {low}°F")
+    if rain != "":
+        extra.append(f"{rain}% chance of rain")
+    if extra:
+        sentence += " Today: " + ", ".join(extra) + "."
+    return sentence + " (Open-Meteo)"
+
+
+def _clock(meta: dict) -> str:
+    stamp = meta.get("regularMarketTime")
+    zone = str(meta.get("exchangeTimezoneName") or "UTC")
+    try:
+        moment = datetime.fromtimestamp(int(stamp), tz=ZoneInfo(zone))
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
+    month = _MONTHS[moment.month - 1]
+    hour = moment.hour % 12 or 12
+    suffix = "AM" if moment.hour < 12 else "PM"
+    label = moment.tzname() or zone
+    return f"{month} {moment.day}, {moment.year} {hour}:{moment.minute:02d} {suffix} {label}"
+
+
+def render_quote(meta: dict, source: str = "Yahoo Finance") -> str:
+    """Price, change when the feed has a previous close, time, and source."""
+    if not isinstance(meta, dict):
+        return ""
+    price = meta.get("regularMarketPrice")
+    shown = _money(price, int(meta.get("priceHint") or 2))
+    if not shown:
+        return ""
+    symbol = str(meta.get("symbol") or "").strip() or "It"
+    text = f"{symbol} is ${shown}"
+    previous = meta.get("chartPreviousClose")
+    try:
+        delta = float(price) - float(previous)
+    except (TypeError, ValueError):
+        delta = None
+    if delta is not None:
+        word = "up" if delta >= 0 else "down"
+        moved = _money(abs(delta), int(meta.get("priceHint") or 2))
+        text += f", {word} ${moved}"
+        try:
+            text += f" ({abs(float(meta.get('regularMarketChangePercent'))):.2f}%)"
+        except (TypeError, ValueError):
+            pass
+    when = _clock(meta)
+    if when:
+        text += f", as of {when}"
+    return text + f". ({source})"
+
+
+def quote_from_yahoo(body: str) -> dict | None:
+    try:
+        data = json.loads(body or "{}")
+    except json.JSONDecodeError:
+        return None
+    chart = data.get("chart") if isinstance(data, dict) else None
+    result = chart.get("result") if isinstance(chart, dict) else None
+    if not isinstance(result, list) or not result or not isinstance(result[0], dict):
+        return None
+    meta = result[0].get("meta")
+    return meta if isinstance(meta, dict) else None
+
+
+def quote_from_stooq(body: str) -> dict | None:
+    """Close from a Stooq CSV row. No change: the file has no previous close."""
+    try:
+        rows = list(csv.DictReader(io.StringIO(body or "")))
+    except csv.Error:
+        return None
+    if not rows:
+        return None
+    row = rows[0]
+    close = str(row.get("Close") or "").strip()
+    if not close or close.upper() == "N/D":
+        return None
+    symbol = str(row.get("Symbol") or "").split(".", 1)[0]
+    when = " ".join(part for part in (row.get("Date"), row.get("Time")) if part)
+    stamp = 0
+    try:
+        parsed = datetime.fromisoformat(when.replace(" ", "T")).replace(
+            tzinfo=timezone.utc
+        )
+        stamp = int(parsed.timestamp())
+    except ValueError:
+        stamp = 0
+    meta = {
+        "symbol": symbol,
+        "regularMarketPrice": close,
+        "priceHint": 2,
+        "exchangeTimezoneName": "UTC",
+    }
+    if stamp:
+        meta["regularMarketTime"] = stamp
+    return meta
+
+
+def norm_title(title: str) -> str:
+    text = re.sub(r"\s+-\s+.*$", "", (title or "").lower())
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def _google_news(url: str) -> bool:
+    host = (urlparse(url or "").hostname or "").lower()
+    return host == "news.google.com" or host.endswith(".news.google.com")
+
+
+def _mon_day(value: str) -> str:
+    text = " ".join((value or "").split())
+    match = re.match(
+        r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}",
+        text,
+        re.I,
+    )
+    if not match:
+        return ""
+    month, day = match.group(0).split()
+    return f"{month[:1].upper()}{month[1:3].lower()} {int(day)}"
+
+
+def headline(item: dict) -> str:
+    title = " ".join(str(item.get("title") or "").split())
+    source = " ".join(str(item.get("source") or "").split())
+    date = _mon_day(str(item.get("date") or ""))
+    bits = ", ".join(part for part in (source, date) if part)
+    if bits:
+        return f"- {title} ({bits})"
+    url = str(item.get("url") or "")
+    if url and not _google_news(url):
+        return f"- {title} ({url})"
+    return f"- {title}"
+
+
+def note_line(item: dict) -> str:
+    line = headline(item)
+    title = " ".join(str(item.get("title") or "").split())
+    source = " ".join(str(item.get("source") or "").split())
+    snippet = " ".join(str(item.get("snippet") or "").split())
+    if title and snippet.lower().startswith(title.lower()):
+        snippet = snippet[len(title) :].strip(" -:|")
+    if source and snippet.lower() in {source.lower(), ""}:
+        snippet = ""
+    snippet = snippet[:NOTE_SNIPPET]
+    if snippet and not _google_news(snippet):
+        return f"{line}: {snippet}"
+    return line
+
+
+def dedupe(items, limit: int) -> list[dict]:
+    seen: set[str] = set()
+    rows = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        key = norm_title(str(item.get("title") or "")) or str(item.get("url") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        rows.append(item)
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def pack_results(results, limit: int) -> dict:
+    rows = dedupe(results, limit)
+    lines = ["Web search notes."]
+    sources = []
+    for item in rows:
+        title = str(item.get("title") or item.get("url") or "")[:120]
+        url = str(item.get("url") or "")
+        source = {"title": title, "url": url}
+        name = str(item.get("source") or "").strip()
+        date = _mon_day(str(item.get("date") or ""))
+        if name:
+            source["source"] = name[:80]
+        if date:
+            source["date"] = date
+        sources.append(source)
+        lines.append(note_line({**item, "title": title, "date": date}))
+    return {"status": "ok", "sources": sources, "context": "\n".join(lines)}
+
+
+def quote_miss(sources) -> str:
+    lines = [headline(item) for item in dedupe(sources, 2)]
+    if not lines:
+        return QUOTE_MISS
+    return QUOTE_MISS + "\n" + "\n".join(lines)
+
+
+def _facts(text: str) -> list[str]:
+    found = []
+    for match in _FACT.finditer(text or ""):
+        token = re.sub(r"\s+", "", match.group(0).lower())
+        found.append(token)
+    return found
+
+
+def invented(reply: str, notes: str) -> bool:
+    hay = re.sub(r"\s+", "", (notes or "").lower())
+    for fact in _facts(reply):
+        bare = fact[1:] if fact.startswith("$") else fact
+        if fact not in hay and bare not in hay:
+            return True
+    return False
+
+
+def _strip_meta(text: str) -> str:
+    kept = []
+    for line in (text or "").splitlines():
+        if _NOTE_LINE.match(line):
+            continue
+        if re.search(r"provided sources", line, re.I):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def ground_reply(reply: str, note) -> str:
+    """Drop a reply that states a number or date the notes do not contain."""
+    text = _strip_meta(reply)
+    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
+        return text
+    notes = str(note.get("prompt_note") or note.get("context") or "")
+    if not notes or not invented(text, notes):
+        return text
+    lines = [headline(item) for item in dedupe(note.get("sources") or [], 3)]
+    lines = [line for line in lines if line not in ("- ", "-")]
+    if lines:
+        return "\n".join(lines)
+    return text
+
+
+def news_token_cap(prompt: str, note, max_tokens) -> int:
+    try:
+        cap = int(max_tokens or NEWS_PREDICT)
+    except (TypeError, ValueError):
+        cap = NEWS_PREDICT
+    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
+        return cap
+    if not _NEWS_WORD.search(prompt or ""):
+        return cap
+    return min(cap, NEWS_PREDICT)
+
+
+def settle_search(prompt, note, max_tokens, grounded):
+    """Direct answer skips the model. A news note only shortens the decode."""
+    if grounded:
+        return grounded, max_tokens
+    if isinstance(note, dict) and note.get("answer"):
+        return str(note["answer"]), max_tokens
+    return None, news_token_cap(prompt, note, max_tokens)

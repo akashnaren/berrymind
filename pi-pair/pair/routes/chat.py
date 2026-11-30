@@ -28,6 +28,7 @@ from pair.routes.base import safe_write, status_event, write_event
 from pair.routes.memory import _memory_prompt
 from pair.routes.public_api import stamp
 from pair.routes.status import _claim_wait, listed_chat_models, mode_fields
+from pair.search.answer import identity_line, settle_search
 from pair.turn.abilities import tail_hints
 from pair.turn.moderate import moderate
 from pair.turn.search_ask import should_lookup, web_search_request
@@ -493,6 +494,10 @@ class ChatRoutes:
         )
         do_search = self._arm_search(prompt, force_search, mesh, prior_turn)
         temperature = _cap_temperature(temperature, do_search)
+        who = identity_line(prompt)
+        if who:
+            grounded = who
+            do_search = False
         use_model = grounded is None
         slot = {"held": False, "waiting": False}
         if use_model:
@@ -558,6 +563,9 @@ class ChatRoutes:
                         model,
                         getattr(self, "_cancel", None),
                         job=None,
+                    )
+                    grounded, max_tokens = settle_search(
+                        prompt, search_note, max_tokens, grounded
                     )
                 source_rows = list(outbound)
                 outbound = shape_messages(

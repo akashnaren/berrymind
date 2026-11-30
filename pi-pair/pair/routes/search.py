@@ -108,10 +108,20 @@ def _with_search(
         if not url:
             continue
         title = str(item.get("title") or url).strip() or url
-        sources.append({"title": title[:120], "url": url})
+        row = {"title": title[:120], "url": url}
+        name = str(item.get("source") or "").strip()
+        date = str(item.get("date") or "").strip()
+        if name:
+            row["source"] = name[:80]
+        if date:
+            row["date"] = date[:40]
+        sources.append(row)
     full = str(found.get("context") or "").strip()
     shown = search_result_text(full, search_note_limit())
     note = {"status": status, "sources": sources, "context": full}
+    answer = str(found.get("answer") or "").strip()
+    if answer:
+        note["answer"] = answer
     if status == "ok" and shown:
         note["prompt_note"] = shown
     _join_cancel(warm, 40, cancel)
@@ -166,16 +176,18 @@ class SearchRoutes:
         if row is None:
             return
         query = str(row.get("q") or row.get("query") or "")
-        found = lookup_web(query)
-        body = json.dumps(
-            {
-                "status": found.get("status") if isinstance(found, dict) else "failed",
-                "sources": (found.get("sources") if isinstance(found, dict) else [])
-                or [],
-                "context": (found.get("context") if isinstance(found, dict) else "")
-                or "",
-            }
-        ).encode()
+        found = lookup_web(query) if isinstance(query, str) else {}
+        if not isinstance(found, dict):
+            found = {}
+        payload = {
+            "status": found.get("status") or "failed",
+            "sources": found.get("sources") or [],
+            "context": found.get("context") or "",
+        }
+        answer = str(found.get("answer") or "").strip()
+        if answer:
+            payload["answer"] = answer
+        body = json.dumps(payload).encode()
         self.send_response(200)
         self._cors()
         self.send_header("content-type", "application/json")

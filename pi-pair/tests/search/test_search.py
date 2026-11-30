@@ -662,7 +662,10 @@ class FeedParsers(unittest.TestCase):
             self.assertGreaterEqual(len(rows), 1, name)
             self.assertEqual(rows[0]["url"], url, name)
             self.assertIn(snippet, rows[0]["snippet"], name)
-            if stamp:
+            if name == "news":
+                self.assertEqual(rows[0].get("date"), "Nov 30")
+                self.assertNotIn("15:04", rows[0]["snippet"])
+            elif stamp:
                 self.assertIn(stamp, rows[0]["snippet"], name)
             self.assertNotIn("<", rows[0]["snippet"], name)
         chopped = _NEWS[: _NEWS.rfind("</item>") + len("</item>")] + "<item><title>Cut"
@@ -694,11 +697,17 @@ class FeedParsers(unittest.TestCase):
             for query in ("latest Nvidia stock price", "raspberry pi news"):
                 result = lookup_web(query, opener=opener)
                 self.assertEqual(result["status"], "ok", query)
-                self.assertGreaterEqual(len(result["sources"]), 3, query)
                 blob = json.dumps(result)
                 self.assertNotIn("example.com/login", blob)
-                self.assertIn("Nov 30, 2026", result["context"])
-                hosts = {item["url"].split("/")[2] for item in result["sources"]}
-                self.assertGreaterEqual(len(hosts), 2, query)
+                self.assertIn("Nov 30", result["context"])
+                self.assertNotIn("news.google.com", result["context"])
+                if "stock" in query:
+                    self.assertTrue(result["answer"].startswith("I couldn't"))
+                    self.assertNotIn("$", result["answer"])
+                    self.assertLessEqual(len(result["sources"]), 2)
+                else:
+                    self.assertGreaterEqual(len(result["sources"]), 3, query)
+                    hosts = {item["url"].split("/")[2] for item in result["sources"]}
+                    self.assertGreaterEqual(len(hosts), 2, query)
         finally:
             search._resolve = previous
