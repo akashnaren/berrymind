@@ -46,7 +46,7 @@ Loading the tag and running OCR at the same time does not fit comfortably on a 1
 
 ## Train fold
 
-`post_train` on pi3 embeds a new queue key and compares it with keys already in the map using cosine similarity. At or above the threshold in `configs/runtime/embed_pi3.json` (default 0.92 until that file is calibrated on pi3), the row is a paraphrase: no new key is added, and a correction updates the matched key. A down vote with no correction is still rejected. Held-out keys stay blocked. If the embed call fails, that row is exact-only.
+`post_train` on pi3 embeds a new queue key and compares it with keys already in the map using cosine similarity. At or above the threshold in `configs/runtime/embed_pi3.json` (default 0.98 until that file is calibrated on pi3), the row is a paraphrase: no new key is added, and a correction updates the matched key. A down vote with no correction is still rejected. Held-out keys stay blocked. If the embed call fails, that row is exact-only.
 
 Key vectors are cached in `data/canned/key_vectors.json` on pi3. That file is not served and is not part of the public sync.
 
@@ -56,4 +56,4 @@ Calibrate once on pi3, after deploy:
 python3 scripts/eval/calibrate_paraphrase.py
 ```
 
-Commit the generated `configs/runtime/embed_pi3.json` in a follow-up, or leave the 0.92 default.
+Commit the generated `configs/runtime/embed_pi3.json` in a follow-up, or leave the 0.98 default.

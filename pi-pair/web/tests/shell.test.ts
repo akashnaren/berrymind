@@ -442,7 +442,7 @@ if (
   !repo ||
   !repo.classList.contains("composer-pill") ||
   repo.parentElement !== docs.parentElement ||
-  repo.getAttribute("href") !== "https://github.com/akashnaren/raspberry-pi-fun" ||
+  repo.getAttribute("href") !== "https://github.com/akashnaren/berrymind" ||
   repo.getAttribute("target") !== "_blank" ||
   repo.getAttribute("rel") !== "noopener noreferrer" ||
   !repo.getAttribute("aria-label") ||

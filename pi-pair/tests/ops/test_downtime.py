@@ -100,6 +100,17 @@ class DowntimeWindow(unittest.TestCase):
         self.assertIn("OnCalendar=*-*-* 07:00:00 America/Los_Angeles", end)
         self.assertIn("berrymind-downtime.sh auto", apply)
         self.assertIn("23:00-07:00", apply)
+        migrate = (OPS / "migrate.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            "disable --now berrymind-downtime-apply.service "
+            "berrymind-downtime-start.timer berrymind-downtime-end.timer",
+            migrate,
+        )
+        banner = (OPS / "banner.html").read_text(encoding="utf-8")
+        self.assertIn("%23d67aa8", banner)
+        self.assertNotIn("7cb8ff", banner)
+        self.assertNotIn("5eead4", banner)
+        self.assertNotIn("M18 23h28", banner)
 
     def test_retry_after_crosses_midnight(self):
         banner = _banner_server()

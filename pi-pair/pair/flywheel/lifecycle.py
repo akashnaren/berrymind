@@ -151,7 +151,7 @@ def _prepare(active: Path | None, root: Path, run_id: str) -> tuple[Path, list[d
 
 _EMBED_URL = "http://127.0.0.1:18080/tools/embed"
 _EMBED_BATCH = 16
-_PARAPHRASE_MIN = 0.92
+_PARAPHRASE_MIN = 0.98
 
 
 def _paraphrase_min() -> float:

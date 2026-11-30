@@ -1954,7 +1954,7 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(finals[-1]["pi_decide"], "search")
         self.assertEqual(self.search_calls, [prompt])
 
-    def test_web_search_true_forces_a_lookup(self):
+    def test_web_search_true_skips_chat_and_searches_a_fresh_fact(self):
         from pair.turn.shape import NO_RESULTS_RULE
 
         OllamaFake.decide = "SEARCH"
@@ -1963,7 +1963,15 @@ class PairHttp(unittest.TestCase):
         port = self._pi4()
         status, _headers, body = self._mesh_post(port, "hi", {"web_search": True})
         self.assertEqual(status, 200)
-        self.assertEqual(self.search_calls, ["hi"])
+        self.assertEqual(self.search_calls, [])
+        self.assertNotIn("searching", body["pi_stages"])
+        self.assertNotIn("pi_decide", body)
+        self.assertEqual(OllamaFake.posts, 1)
+
+        fresh = "weather in Fremont today"
+        status, _headers, body = self._mesh_post(port, fresh, {"web_search": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.search_calls, [fresh])
         self.assertIn("searching", body["pi_stages"])
         self.assertEqual(OllamaFake.decide_posts, 0)
         self.assertEqual(body["pi_decide"], "search")
@@ -1971,21 +1979,27 @@ class PairHttp(unittest.TestCase):
         self.assertNotIn("gate_ms", body.get("pi_timing") or {})
         self.assertLessEqual(OllamaFake.last_payload["options"]["temperature"], 0.3)
         self.assertIn(NO_RESULTS_RULE, json.dumps(OllamaFake.last_payload["messages"]))
-        self.assertEqual(OllamaFake.posts, 1)
 
-    def test_omitted_web_search_searches(self):
+    def test_omitted_web_search_skips_chat_and_searches_a_fresh_fact(self):
         OllamaFake.decide = "SEARCH"
         OllamaFake.posts = 0
         OllamaFake.decide_posts = 0
         port = self._pi4()
         status, _headers, body = self._mesh_post(port, "hi")
         self.assertEqual(status, 200)
-        self.assertEqual(self.search_calls, ["hi"])
+        self.assertEqual(self.search_calls, [])
+        self.assertNotIn("searching", body["pi_stages"])
+        self.assertNotIn("pi_decide", body)
+        self.assertEqual(OllamaFake.posts, 1)
+
+        fresh = "latest Nvidia stock price"
+        status, _headers, body = self._mesh_post(port, fresh)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.search_calls, [fresh])
         self.assertIn("searching", body["pi_stages"])
         self.assertEqual(body["pi_decide"], "search")
         self.assertEqual(body["pi_decide_source"], "user")
         self.assertEqual(OllamaFake.decide_posts, 0)
-        self.assertEqual(OllamaFake.posts, 1)
 
     def test_web_search_false_stays_local_without_a_cue(self):
         OllamaFake.posts = 0
@@ -1998,7 +2012,7 @@ class PairHttp(unittest.TestCase):
         self.assertNotIn("pi_decide_source", body)
         self.assertEqual(OllamaFake.decide_posts, 0)
 
-    def test_web_search_forces_even_arithmetic(self):
+    def test_web_search_does_not_search_arithmetic(self):
         OllamaFake.decide = "SEARCH"
         OllamaFake.posts = 0
         OllamaFake.decide_posts = 0
@@ -2006,9 +2020,9 @@ class PairHttp(unittest.TestCase):
         port = self._pi4()
         status, _headers, body = self._mesh_post(port, prompt, {"web_search": True})
         self.assertEqual(status, 200)
-        self.assertEqual(self.search_calls, [prompt])
+        self.assertEqual(self.search_calls, [])
         self.assertEqual(OllamaFake.decide_posts, 0)
-        self.assertEqual(body["pi_decide_source"], "user")
+        self.assertNotIn("pi_decide", body)
         self.assertNotIn("gate_ms", body.get("pi_timing") or {})
 
     def test_web_search_must_be_a_boolean(self):

@@ -24,15 +24,11 @@ CHARS_PER_TOKEN = 3.2
 
 PERSONA = (
     "You are BerryMind on a Raspberry Pi. You are not the user. "
-    "Answer in the user's language with the useful part only. "
-    "Use attached notes when they are present. "
-    "Any chart or graph, in any library, is a plot fence with a markdown table. "
-    "Arithmetic is a calc fence. "
-    "Sample replies show the fence shape only. They are not the user's files. "
-    "Never quote them. A question is plain text. "
-    "A file fence contains the full document. "
-    "Downloadable files are pdf, docx, xlsx, md, txt, or csv. "
-    "For another file type, say so in one sentence and offer one of those."
+    "Answer the actual question directly, in your own words, matching the user's length and tone. "
+    "Use attached notes and tool results as background, not as the topic. "
+    "If the request is ambiguous, ask one short question. No filler. "
+    "A chart is a plot fence with a markdown table. Arithmetic is a calc fence. "
+    "Downloadable files are pdf, docx, xlsx, md, txt, or csv."
 )
 
 
@@ -222,10 +218,9 @@ def structure_hint(prompt: str) -> str | None:
 
 
 GROUNDED_RULE = (
-    "Answer the user from these results, in your own words and in the format they asked for. "
-    "Put the site name in parentheses after a fact you took from it. If the results do not "
-    "answer the question, say the search did not find it. Never guess a name, job title, "
-    "role, date, or number."
+    "Use these notes as background and answer the user's question in your own words. "
+    "Do not make the notes the topic. If they do not help, say so in one sentence "
+    "and do not guess a name, job title, role, date, or number."
 )
 NO_RESULTS_RULE = (
     "The web search found nothing useful. Tell the user in one sentence that you could not "

@@ -29,48 +29,23 @@ function svgEl<T extends SVGElement>(doc: Document, name: string, attrs: Record<
 }
 
 /**
- * Pi glyph inside a broken orbit. Same geometry as favicon.svg.
- * Strokes use a teal-to-blue gradient so the mark reads on dark and light.
+ * Berry cluster. Same geometry as favicon.svg, drawn at the splash size.
  */
 export function appendBrandMark(doc: Document, host: HTMLElement): void {
   const svg = svgEl<SVGSVGElement>(doc, "svg", {
-    viewBox: "0 0 64 64",
+    viewBox: "0 0 32 32",
     "aria-hidden": "true",
   });
-  const defs = svgEl<SVGDefsElement>(doc, "defs", {});
-  const grad = svgEl<SVGLinearGradientElement>(doc, "linearGradient", {
-    id: "berrymindMark",
-    x1: "8",
-    y1: "4",
-    x2: "56",
-    y2: "60",
-    gradientUnits: "userSpaceOnUse",
-  });
-  grad.appendChild(svgEl(doc, "stop", { class: "mark-a", offset: "0", "stop-color": "#9a4d73" }));
-  grad.appendChild(svgEl(doc, "stop", { class: "mark-b", offset: "1", "stop-color": "#d67aa8" }));
-  defs.appendChild(grad);
-  svg.appendChild(defs);
-  const stroke = {
-    fill: "none",
-    stroke: "url(#berrymindMark)",
-    "stroke-width": "4.4",
-    "stroke-linecap": "round",
-  };
-  svg.appendChild(svgEl(doc, "circle", {
-    cx: "32",
-    cy: "32",
-    r: "27.5",
-    fill: "none",
-    stroke: "url(#berrymindMark)",
-    "stroke-width": "1.7",
-    "stroke-linecap": "round",
-    "stroke-dasharray": "128 12 20 14",
-  }));
-  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "32", cy: "4.5", r: "1.8", fill: "#d67aa8" }));
-  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "57.2", cy: "42", r: "1.6", fill: "#9a4d73" }));
-  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "8.4", cy: "46", r: "1.5", fill: "#e7b3cc" }));
-  svg.appendChild(svgEl(doc, "path", { ...stroke, d: "M18 23h28" }));
-  svg.appendChild(svgEl(doc, "path", { ...stroke, d: "M26.2 23c0 13-1.4 18.2-6.4 21.2" }));
-  svg.appendChild(svgEl(doc, "path", { ...stroke, d: "M38.2 23c.6 14.2 2.4 19.6 8.4 21.6" }));
+  svg.appendChild(svgEl(doc, "rect", { width: "32", height: "32", rx: "8", fill: "#0a0a0a" }));
+  const dots: Array<[string, string, string, string]> = [
+    ["11.5", "13", "3.15", "#d67aa8"],
+    ["20.5", "13", "3.15", "#d67aa8"],
+    ["11", "20.2", "3.15", "#c45b90"],
+    ["20.8", "20.2", "3.15", "#c45b90"],
+    ["16", "16.7", "3.25", "#e7b3cc"],
+  ];
+  for (const [cx, cy, r, fill] of dots) {
+    svg.appendChild(svgEl(doc, "circle", { cx, cy, r, fill }));
+  }
   host.replaceChildren(svg);
 }

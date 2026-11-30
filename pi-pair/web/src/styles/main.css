@@ -17,6 +17,7 @@
   --bot-bg: #18181b;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  --act-gap: 6px;
 }
 
 * { box-sizing: border-box; }
@@ -282,6 +283,7 @@ header {
 .bot {
   align-self: flex-start;
   align-items: flex-start;
+  gap: 10px;
   max-width: min(100%, 38rem);
 
   .body {
@@ -398,6 +400,9 @@ header {
 
 .stage.on .stage-dot { animation: pulse 1.1s ease-in-out infinite; }
 .stage[data-stage="waiting"] { color: var(--muted); }
+
+.bot > .trail,
+.bot > .thought { margin: 0; }
 
 .trail {
   display: flex;
@@ -567,14 +572,37 @@ header {
 .label-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: var(--act-gap);
   align-items: center;
-  margin-top: 8px;
+  margin-top: 0;
   min-height: 32px;
   word-break: normal;
 
-  .text-btn, .icon-btn { white-space: nowrap; }
+  .text-btn, .icon-btn, .retry {
+    height: 32px;
+    min-height: 32px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .icon-btn, .retry {
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+  }
+
+  .text-btn { padding: 0 10px; font-size: 13px; line-height: 1; }
+
+  .text-btn:hover, .icon-btn:hover, .retry:hover, .icon-btn.on {
+    color: var(--ink);
+    background: var(--hover);
+  }
 }
+
+.label-note:empty { display: none; padding: 0; }
 
 .search-note {
   margin-top: 10px;
@@ -665,10 +693,10 @@ header {
 .sources-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  margin-top: 10px;
-  padding: 0 12px 0 6px;
+  gap: var(--act-gap);
+  height: 32px;
+  margin-top: 0;
+  padding: 0 10px 0 8px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.03);
@@ -687,14 +715,13 @@ header {
 }
 
 .sources-fav {
-  width: 22px;
-  height: 22px;
-  margin-left: -8px;
+  width: 18px;
+  height: 18px;
+  margin-left: calc(var(--act-gap) * -1);
   border-radius: 999px;
   overflow: hidden;
-  border: 2px solid var(--bg);
+  border: 1.5px solid var(--bg);
   background: #3a3a3a;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28);
   display: grid;
   place-items: center;
   position: relative;
@@ -918,10 +945,10 @@ header {
   display: inline-grid;
   place-items: center;
   flex: none;
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 0;
   white-space: nowrap;
   word-break: normal;
 

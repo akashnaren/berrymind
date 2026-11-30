@@ -1,15 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="berrymind" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#9a4d73"/>
-      <stop offset="1" stop-color="#d67aa8"/>
-    </linearGradient>
-  </defs>
-  <circle cx="32" cy="32" r="27.5" fill="none" stroke="url(#berrymind)" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="128 12 20 14"/>
-  <circle cx="32" cy="4.5" r="1.8" fill="#d67aa8"/>
-  <circle cx="57.2" cy="42" r="1.6" fill="#9a4d73"/>
-  <circle cx="8.4" cy="46" r="1.5" fill="#e7b3cc"/>
-  <path d="M18 23h28" fill="none" stroke="url(#berrymind)" stroke-width="4.4" stroke-linecap="round"/>
-  <path d="M26.2 23c0 13-1.4 18.2-6.4 21.2" fill="none" stroke="url(#berrymind)" stroke-width="4.4" stroke-linecap="round"/>
-  <path d="M38.2 23c.6 14.2 2.4 19.6 8.4 21.6" fill="none" stroke="url(#berrymind)" stroke-width="4.4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="8" fill="#0a0a0a"/>
+  <circle cx="11.5" cy="13" r="3.15" fill="#d67aa8"/>
+  <circle cx="20.5" cy="13" r="3.15" fill="#d67aa8"/>
+  <circle cx="11" cy="20.2" r="3.15" fill="#c45b90"/>
+  <circle cx="20.8" cy="20.2" r="3.15" fill="#c45b90"/>
+  <circle cx="16" cy="16.7" r="3.25" fill="#e7b3cc"/>
 </svg>
