@@ -1,7 +1,7 @@
 import fs from "fs";
 import { register } from "node:module";
 
-await register("./support/ts-resolve.mjs", import.meta.url);
+await register("./support/ts-resolve.ts", import.meta.url);
 const { chatBody } = await import("../src/chat/history.ts");
 
 const options = {
@@ -84,7 +84,7 @@ function memStore() {
 const store = memStore();
 const answer = "The tower stands in Paris beside the river and was built for a world fair in the late nineteenth century.";
 store.setItem(
-  "openpi.transcript",
+  "berrymind.transcript",
   JSON.stringify([
     { role: "user", content: "Tell me about the Eiffel Tower" },
     { role: "assistant", content: answer },

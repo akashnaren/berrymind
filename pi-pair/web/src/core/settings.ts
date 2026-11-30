@@ -1,8 +1,9 @@
 /** Persisted page settings. Dark is the default Temporal theme. */
 
 import { END_OF_UTTERANCE_SILENCE_MS, setEndOfUtteranceSilence } from "../voice/speech";
+import { SETTINGS_KEY, migrateStorageKeys } from "./storage-keys";
 
-export const SETTINGS_KEY = "openpi.settings";
+export { SETTINGS_KEY };
 
 export type ThemeName = "dark";
 export type ModelMode = "auto" | "flash" | "pro";
@@ -52,6 +53,7 @@ export function loadSettings(storage: Storage | null): PageSettings {
   const base = defaultSettings();
   if (!storage) return base;
   try {
+    migrateStorageKeys(storage);
     const raw = storage.getItem(SETTINGS_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<PageSettings>;
@@ -91,9 +93,10 @@ export function applyVoiceSilence(ms: number): number {
 export function browserStorage(kind: "local" | "session"): Storage | null {
   try {
     const store = kind === "local" ? window.localStorage : window.sessionStorage;
-    const probe = "openpi.probe";
+    const probe = "berrymind.probe";
     store.setItem(probe, "1");
     store.removeItem(probe);
+    migrateStorageKeys(store);
     return store;
   } catch {
     return null;

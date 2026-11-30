@@ -141,6 +141,6 @@ def search(
 
 
 def _fetch(url: str) -> tuple[int, str]:
-    request = urllib.request.Request(url, headers={"user-agent": "OpenPi-search"})
+    request = urllib.request.Request(url, headers={"user-agent": "BerryMind-search"})
     with urllib.request.urlopen(request, timeout=3) as response:
         return response.status, response.read().decode("utf-8", "replace")

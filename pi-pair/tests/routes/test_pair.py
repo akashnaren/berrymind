@@ -1,4 +1,4 @@
-"""Stdlib tests for the Pi GPT 1.0 helpers and the chat HTTP contract."""
+"""Stdlib tests for the BerryMind 1.0 helpers and the chat HTTP contract."""
 
 from __future__ import annotations
 
@@ -504,12 +504,12 @@ class PairHttp(unittest.TestCase):
             html = response.read().decode()
         self.assertIn("/static/mesh.css", html)
         self.assertIn("/static/mesh.js", html)
-        self.assertIn("<title>OpenPi</title>", html)
-        self.assertNotIn("<title>OpenPi — MicroAstra</title>", html)
+        self.assertIn("<title>BerryMind</title>", html)
+        self.assertNotIn("MicroAstra", html)
         self.assertIn("/static/favicon.svg", html)
         self.assertIn("/static/favicon-32.png", html)
         self.assertIn("apple-touch-icon.png", html)
-        self.assertIn("OpenPi — MicroAstra", html)
+        self.assertIn("BerryMind", html)
         self.assertIn('aria-label="Voice"', html)
         self.assertNotIn("jsdelivr", html)
         self.assertNotIn("katex", html.lower())
@@ -1545,7 +1545,7 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(headers.get("X-Pi-Search"), "ok")
         messages = OllamaFake.last_payload["messages"]
         self.assertEqual(messages[0]["role"], "system")
-        self.assertTrue(messages[0]["content"].startswith("You are OpenPi"))
+        self.assertTrue(messages[0]["content"].startswith("You are BerryMind"))
         self.assertEqual(messages[-1]["role"], "user")
         content = messages[-1]["content"]
         self.assertTrue(content.endswith("\n" + prompt))

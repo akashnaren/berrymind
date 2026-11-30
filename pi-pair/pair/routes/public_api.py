@@ -94,7 +94,7 @@ def stamp(payload: dict, mode: str) -> dict:
 def openapi_document() -> dict:
     checkpoint = flash_checkpoint()
     description = (
-        "HTTP API so other apps can call OpenPi. "
+        "HTTP API so other apps can call BerryMind. "
         f"Set {API_KEY_ENV} in the router environment. "
         "Send that value as `Authorization: Bearer <key>` or as the "
         "`X-API-Key` header. Do not put the key in the query string. "
@@ -129,7 +129,7 @@ def openapi_document() -> dict:
     return {
         "openapi": "3.0.3",
         "info": {
-            "title": "OpenPi API",
+            "title": "BerryMind API",
             "version": "1.0.0",
             "description": description,
         },
@@ -144,7 +144,7 @@ def openapi_document() -> dict:
                 "post": {
                     "operationId": "postChat",
                     "tags": ["chat"],
-                    "summary": "Chat with OpenPi",
+                    "summary": "Chat with BerryMind",
                     "description": (
                         "One user turn, or a short session in `messages`. "
                         "Omitting `mode` selects the Flash model. "
@@ -424,7 +424,7 @@ def swagger_html() -> bytes:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenPi API docs</title>
+  <title>BerryMind API docs</title>
   <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css">
   <style>
     body {{ margin: 0; font-family: "Source Serif 4", Georgia, serif; color: #1c1917; background: #fafaf9; }}
@@ -439,7 +439,7 @@ def swagger_html() -> bytes:
 <body>
   <div id="swagger-ui"></div>
   <article id="fallback">
-    <h1>OpenPi API docs</h1>
+    <h1>BerryMind API docs</h1>
     <p class="muted">This page is the Swagger UI for <a href="/openapi.json">/openapi.json</a>. The script below loads the UI from the OpenAPI document. The text here is the same contract when that script is unavailable.</p>
     <h2>Auth</h2>
     <p>Set <code>{API_KEY_ENV}</code> on the router. Send it on chat and health as <code>Authorization: Bearer &lt;key&gt;</code> or <code>X-API-Key: &lt;key&gt;</code>. An unset variable returns 503. A wrong key returns 401. The docs and the OpenAPI JSON do not require the key. Do not put the key in a query string.</p>
@@ -530,7 +530,7 @@ class PublicApiRoutes:
         self.send_response(status)
         self._cors()
         if status == 401:
-            self.send_header("WWW-Authenticate", 'Bearer realm="pi-gpt"')
+            self.send_header("WWW-Authenticate", 'Bearer realm="berrymind"')
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
         self.end_headers()

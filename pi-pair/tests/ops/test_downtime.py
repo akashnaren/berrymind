@@ -13,12 +13,12 @@ from tests.support.paths import ROOT
 
 OPS = ROOT / "ops" / "downtime"
 PT = ZoneInfo("America/Los_Angeles")
-SCRIPT = OPS / "openpi-downtime.sh"
+SCRIPT = OPS / "berrymind-downtime.sh"
 
 _BANNER_STATE = r"""
 const fs = require("fs");
 const html = fs.readFileSync(process.argv[1], "utf8");
-const match = html.match(/<script id="openpi-downtime-logic">([\s\S]*?)<\/script>/);
+const match = html.match(/<script id="berrymind-downtime-logic">([\s\S]*?)<\/script>/);
 if (!match) throw new Error("missing downtime logic");
 eval(match[1]);
 const now = Number(process.argv[2]);
@@ -52,7 +52,7 @@ def _hour_in_window(hour: int) -> bool:
 
 def _banner_server():
     spec = importlib.util.spec_from_file_location(
-        "openpi_banner_server", OPS / "banner_server.py"
+        "berrymind_banner_server", OPS / "banner_server.py"
     )
     if spec is None or spec.loader is None:
         raise RuntimeError("banner_server.py could not be loaded")
@@ -92,13 +92,13 @@ class DowntimeWindow(unittest.TestCase):
             self.assertFalse(_hour_in_window(hour), hour)
 
     def test_units_start_at_23_and_end_at_07(self):
-        start = (OPS / "openpi-downtime-start.timer").read_text(encoding="utf-8")
-        end = (OPS / "openpi-downtime-end.timer").read_text(encoding="utf-8")
-        apply = (OPS / "openpi-downtime-apply.service").read_text(encoding="utf-8")
+        start = (OPS / "berrymind-downtime-start.timer").read_text(encoding="utf-8")
+        end = (OPS / "berrymind-downtime-end.timer").read_text(encoding="utf-8")
+        apply = (OPS / "berrymind-downtime-apply.service").read_text(encoding="utf-8")
         self.assertIn("OnCalendar=*-*-* 23:00:00 America/Los_Angeles", start)
         self.assertNotIn("01:00", start)
         self.assertIn("OnCalendar=*-*-* 07:00:00 America/Los_Angeles", end)
-        self.assertIn("openpi-downtime.sh auto", apply)
+        self.assertIn("berrymind-downtime.sh auto", apply)
         self.assertIn("23:00-07:00", apply)
 
     def test_retry_after_crosses_midnight(self):
@@ -130,7 +130,7 @@ class DowntimeWindow(unittest.TestCase):
 
         soon = _banner_state(_at(2026, 1, 16, 6, 50))
         self.assertEqual(soon["mode"], "soon")
-        self.assertEqual(soon["text"], "OpenPi will be up soon")
+        self.assertEqual(soon["text"], "BerryMind will be up soon")
         self.assertEqual(soon["count"], "")
 
         summer = _banner_state(_at(2026, 7, 15, 23, 0))

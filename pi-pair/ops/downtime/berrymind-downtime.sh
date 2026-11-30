@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# OpenPi nightly downtime switch. Window: 23:00-07:00 America/Los_Angeles.
-# usage: openpi-downtime.sh auto|down|up|status   (timers + boot run "auto")
+# BerryMind nightly downtime switch. Window: 23:00-07:00 America/Los_Angeles.
+# usage: berrymind-downtime.sh auto|down|up|status   (timers + boot run "auto")
 set -euo pipefail
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 SC="systemctl --user"
 APP=pi-pair.service
-BANNER=openpi-banner.service
-log() { echo "openpi-downtime: $*"; logger -t openpi-downtime "$*" 2>/dev/null || true; }
+BANNER=berrymind-banner.service
+log() { echo "berrymind-downtime: $*"; logger -t berrymind-downtime "$*" 2>/dev/null || true; }
 
 # 23:00 inclusive through 07:00 exclusive, crossing midnight.
 # Hour 6 covers 06:50, so the banner can show "up soon" until 07:00.

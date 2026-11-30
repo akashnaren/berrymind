@@ -1148,7 +1148,7 @@ class ModeHttp(unittest.TestCase):
             for row in chats[0]["messages"]
             if isinstance(row, dict)
         )
-        self.assertIn("OpenPi", blob)
+        self.assertIn("BerryMind", blob)
         self.assertNotIn("each line", blob)
         self.assertNotIn("Stop at item", blob)
         self.assertEqual(self.search_calls, [])

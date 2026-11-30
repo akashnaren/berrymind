@@ -3,44 +3,52 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
 <meta name="theme-color" content="#0a0a0a"/>
-<title>OpenPi</title>
+<title>BerryMind</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='27.5' fill='none' stroke='%237cb8ff' stroke-width='1.7'/%3E%3Cpath d='M18 23h28M26.2 23c0 13-1.4 18.2-6.4 21.2M38.2 23c.6 14.2 2.4 19.6 8.4 21.6' fill='none' stroke='%235eead4' stroke-width='4.4' stroke-linecap='round'/%3E%3C/svg%3E"/>
 <script>
 try {
-  var saved = JSON.parse(localStorage.getItem("openpi.settings") || "{}");
+  var savedRaw = localStorage.getItem("berrymind.settings");
+  if (savedRaw == null) {
+    var oldRaw = localStorage.getItem("openpi.settings");
+    if (oldRaw != null) {
+      try { localStorage.setItem("berrymind.settings", oldRaw); } catch (err) {}
+      savedRaw = oldRaw;
+    }
+  }
+  var saved = JSON.parse(savedRaw || "{}");
   var theme = saved.theme === "light" ? "light" : "dark";
   document.documentElement.setAttribute("data-theme", theme);
   document.querySelector('meta[name="theme-color"]').setAttribute("content", theme === "light" ? "#f4f4f1" : "#0a0a0a");
 } catch (e) { document.documentElement.setAttribute("data-theme", "dark"); }
 </script>
 <style>
-:root{--bg:#0a0a0a;--elev:#141414;--ink:#ececec;--muted:#7d8187;--line:#1d1d1d;--accent:#7cb8ff;--think:#7ec8b8;--safe-t:env(safe-area-inset-top,0px)}
+:root{--bg:#0a0a0a;--elev:#18181b;--ink:#f4f4f5;--muted:#a1a1aa;--line:#3f3f46;--accent:#d67aa8;--think:#7ec8b8;--safe-t:env(safe-area-inset-top,0px)}
 html[data-theme=light]{--bg:#f4f4f1;--elev:#ffffff;--ink:#161616;--muted:#5c6168;--line:#e4e2dc;--accent:#1859b5;--think:#0c6b58;color-scheme:light}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{font-family:system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink);display:flex;flex-direction:column;min-height:100dvh;font-size:16px;line-height:1.5;-webkit-font-smoothing:antialiased}
 header{flex-shrink:0;height:56px;padding:0 20px;padding-top:var(--safe-t);display:flex;align-items:center}
 .brand-mark{display:block;width:40px;height:40px}
-.brand-mark svg{width:40px;height:40px;display:block;filter:drop-shadow(0 0 5px rgba(94,234,212,.28));animation:mark-shimmer 4.8s ease-in-out infinite}
-@keyframes mark-shimmer{0%,100%{filter:drop-shadow(0 0 4px rgba(94,234,212,.28))}50%{filter:drop-shadow(0 0 11px rgba(124,184,255,.55))}}
-html[data-theme=light] .brand-mark .mark-a{stop-color:#0f766e}
-html[data-theme=light] .brand-mark .mark-b{stop-color:#1d4ed8}
+.brand-mark svg{width:40px;height:40px;display:block;filter:drop-shadow(0 0 5px rgba(214,122,168,.28));animation:mark-shimmer 4.8s ease-in-out infinite}
+@keyframes mark-shimmer{0%,100%{filter:drop-shadow(0 0 4px rgba(214,122,168,.28))}50%{filter:drop-shadow(0 0 11px rgba(214,122,168,.55))}}
+html[data-theme=light] .brand-mark .mark-a{stop-color:#9a4d73}
+html[data-theme=light] .brand-mark .mark-b{stop-color:#7a3158}
 .empty{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:48px 20px}
-.card{max-width:46rem;padding:18px 22px;background:var(--elev);border:1px solid var(--line);border-radius:12px}
+.card{max-width:46rem;padding:20px 24px;background:var(--elev);border:1px solid rgba(255,255,255,.10);border-radius:1.75rem}
 .msg{margin:0;font-size:1rem;color:var(--ink)}
-.count{margin:10px 0 0;font-family:"Avenir Next",Bahnschrift,"Segoe UI",sans-serif;font-size:1.6rem;font-weight:600;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:var(--accent)}
+.count{margin:12px 0 0;font-family:system-ui,"Segoe UI",sans-serif;font-size:1.5rem;font-weight:500;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--accent)}
 .soon .count{display:none}
 [hidden]{display:none}
 </style>
 </head><body>
-<header><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="openpi" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop class="mark-a" offset="0" stop-color="#5eead4"/><stop class="mark-b" offset="1" stop-color="#7cb8ff"/></linearGradient></defs><circle cx="32" cy="32" r="27.5" fill="none" stroke="url(#openpi)" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="128 12 20 14"/><circle cx="32" cy="4.5" r="1.8" fill="#5eead4"/><circle cx="57.2" cy="42" r="1.6" fill="#7cb8ff"/><circle cx="8.4" cy="46" r="1.5" fill="#7ec8b8"/><path d="M18 23h28" fill="none" stroke="url(#openpi)" stroke-width="4.4" stroke-linecap="round"/><path d="M26.2 23c0 13-1.4 18.2-6.4 21.2" fill="none" stroke="url(#openpi)" stroke-width="4.4" stroke-linecap="round"/><path d="M38.2 23c.6 14.2 2.4 19.6 8.4 21.6" fill="none" stroke="url(#openpi)" stroke-width="4.4" stroke-linecap="round"/></svg></span></header>
+<header><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64"><defs><linearGradient id="berrymind" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse"><stop class="mark-a" offset="0" stop-color="#9a4d73"/><stop class="mark-b" offset="1" stop-color="#d67aa8"/></linearGradient></defs><circle cx="32" cy="32" r="27.5" fill="none" stroke="url(#berrymind)" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="128 12 20 14"/><circle cx="32" cy="4.5" r="1.8" fill="#d67aa8"/><circle cx="57.2" cy="42" r="1.6" fill="#9a4d73"/><circle cx="8.4" cy="46" r="1.5" fill="#e7b3cc"/><path d="M18 23h28" fill="none" stroke="url(#berrymind)" stroke-width="4.4" stroke-linecap="round"/><path d="M26.2 23c0 13-1.4 18.2-6.4 21.2" fill="none" stroke="url(#berrymind)" stroke-width="4.4" stroke-linecap="round"/><path d="M38.2 23c.6 14.2 2.4 19.6 8.4 21.6" fill="none" stroke="url(#berrymind)" stroke-width="4.4" stroke-linecap="round"/></svg></span></header>
 <main class="empty"><div class="card" id="card" role="status" aria-live="polite">
-<p class="msg" id="msg">OpenPi is temporarily down and will open at 7:00 AM Pacific.</p>
+<p class="msg" id="msg">BerryMind is temporarily down and will open at 7:00 AM Pacific.</p>
 <p class="count" id="count">--:--:--</p>
 </div></main>
-<script id="openpi-downtime-logic">
+<script id="berrymind-downtime-logic">
 var TZ = "America/Los_Angeles", NEAR_MS = 10 * 60 * 1000;
-var MSG_DOWN = "OpenPi is temporarily down and will open at 7:00 AM Pacific.", MSG_SOON = "OpenPi will be up soon";
+var MSG_DOWN = "BerryMind is temporarily down and will open at 7:00 AM Pacific.", MSG_SOON = "BerryMind will be up soon";
 // Window is 23:00-07:00 PT. The count is always to the next 07:00, across midnight. 06:50 is "up soon".
 var fmt = new Intl.DateTimeFormat("en-US", {timeZone: TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit"});
 function ptParts(ms) { var o = {}; fmt.formatToParts(new Date(ms)).forEach(function (p) { if (p.type !== "literal") o[p.type] = +p.value; }); return o; }

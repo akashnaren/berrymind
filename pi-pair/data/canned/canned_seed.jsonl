@@ -7,7 +7,7 @@
 {"id": "syn-2187d8c20c62", "input": "thank you", "answer": "Happy to help.", "tags": ["greeting"], "source": "seed"}
 {"id": "syn-c9d84c39188f", "input": "bye", "answer": "Bye! Come back anytime.", "tags": ["greeting"], "source": "seed"}
 {"id": "syn-e89f6a8f1ada", "input": "goodbye", "answer": "Goodbye! Come back anytime.", "tags": ["greeting"], "source": "seed"}
-{"id": "syn-324ccae6b7e1", "input": "who are you", "answer": "I'm OpenPi. How can I help?", "tags": ["greeting", "identity"], "source": "seed"}
+{"id": "syn-324ccae6b7e1", "input": "who are you", "answer": "I'm BerryMind. How can I help?", "tags": ["greeting", "identity"], "source": "seed"}
 {"id": "syn-6b3f7d246e0c", "input": "what can you do", "answer": "Answer known turns from the canned map instantly; route novel turns to pi4; never generate on pi2/pi3.", "tags": ["help", "identity"], "source": "seed"}
 {"id": "syn-f1f417551f2f", "input": "status", "answer": "Mesh nominal: pi4 generative brain; pi3 cache/train host; pi2 health/mirror.", "tags": ["status", "mesh"], "source": "seed"}
 {"id": "syn-f4ed4cdc78de", "input": "mesh status", "answer": "Private 3-Pi mesh up. Cache probe first; misses go to pi4 only.", "tags": ["status", "mesh"], "source": "seed"}

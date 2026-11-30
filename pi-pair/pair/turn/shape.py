@@ -23,7 +23,7 @@ ATTACH_MARK = "\n\n---\n"
 CHARS_PER_TOKEN = 3.2
 
 PERSONA = (
-    "You are OpenPi on a Raspberry Pi. You are not the user. "
+    "You are BerryMind on a Raspberry Pi. You are not the user. "
     "Answer in the user's language with the useful part only. "
     "Use attached notes when they are present. "
     "Any chart or graph, in any library, is a plot fence with a markdown table. "

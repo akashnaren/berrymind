@@ -71,7 +71,7 @@ class InstallTree(unittest.TestCase):
                 home = Path(tmp)
                 unit = self._install(home, name).read_text(encoding="utf-8")
                 tree = home / "pi-pair"
-                self.assertIn("Description=Pi GPT 1.0", unit)
+                self.assertIn("Description=BerryMind 1.0", unit)
                 self.assertIn(f"WorkingDirectory={tree}\n", unit)
                 self.assertRegex(unit, rf"ExecStart=\S*python3 {tree}/mini_chat\.py\n")
                 env = _unit_env(unit)

@@ -8,10 +8,10 @@ from tests.support.paths import ROOT
 
 
 class ProductCopy(unittest.TestCase):
-    """The page title is OpenPi — MicroAstra. READMEs stay plain and do not say Pi PAIR."""
+    """The page title is BerryMind. READMEs stay plain and do not say Pi PAIR."""
 
     def test_static_and_readmes_copy(self):
-        product = "OpenPi — MicroAstra"
+        product = "BerryMind"
         retired = "Pi 0.2 High"
         files = [
             ROOT / "static" / "index.html",
@@ -29,15 +29,15 @@ class ProductCopy(unittest.TestCase):
             if "Pi PAIR" in text or "PI PAIR" in text:
                 problems.append(f"{rel} still says Pi PAIR")
         html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-        if "<title>OpenPi</title>" not in html:
-            problems.append("static/index.html title is not OpenPi")
-        if f"<title>{product}</title>" in html:
-            problems.append("static/index.html tab title still includes MicroAstra")
+        if "<title>BerryMind</title>" not in html:
+            problems.append("static/index.html title is not BerryMind")
+        if "MicroAstra" in html:
+            problems.append("static/index.html still includes MicroAstra")
         if f'id="brandName">{product}</span>' not in html:
-            problems.append("static/index.html brand is not OpenPi — MicroAstra")
+            problems.append("static/index.html brand is not BerryMind")
         install = (ROOT / "install.sh").read_text(encoding="utf-8")
-        if "Description=Pi GPT 1.0\n" not in install:
-            problems.append("install.sh Description is not Pi GPT 1.0")
+        if "Description=BerryMind 1.0\n" not in install:
+            problems.append("install.sh Description is not BerryMind 1.0")
         readme_images = (
             "rack-hero.jpg",
             "rack-front.jpg",
@@ -57,8 +57,8 @@ class ProductCopy(unittest.TestCase):
         text = root_readme
         readme_dir = ROOT.parent
         prefix = "docs/rack/"
-        if not text.startswith("# OpenPi\n"):
-            problems.append("README.md title is not OpenPi")
+        if not text.startswith("# BerryMind\n"):
+            problems.append("README.md title is not BerryMind")
         if retired in text:
             problems.append(f"{label} still says {retired}")
         if "3D-printed vertical rack" not in text:

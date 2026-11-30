@@ -339,7 +339,7 @@ fi
 UNIT_FILE="$UNIT_DIR/${SERVICE_NAME}.service"
 cat > "$UNIT_FILE" << UNIT
 [Unit]
-Description=Pi GPT 1.0
+Description=BerryMind 1.0
 After=network-online.target
 Wants=network-online.target
 

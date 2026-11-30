@@ -1,6 +1,6 @@
-# OpenPi
+# BerryMind
 
-OpenPi is a chat website and small API I run on three Raspberry Pis.
+BerryMind is a chat website and small API I run on three Raspberry Pis.
 
 ## Why I built it
 

@@ -1,6 +1,8 @@
 /** First-load mark. Once per tab, and again when the document is reloaded. */
 
-export const SPLASH_KEY = "openpi.splash";
+import { SPLASH_KEY } from "../core/storage-keys.ts";
+
+export { SPLASH_KEY };
 export const SPLASH_HOLD_MS = 840;
 
 export function shouldPlaySplash(seen: string | null, navType: string): boolean {
@@ -37,20 +39,20 @@ export function appendBrandMark(doc: Document, host: HTMLElement): void {
   });
   const defs = svgEl<SVGDefsElement>(doc, "defs", {});
   const grad = svgEl<SVGLinearGradientElement>(doc, "linearGradient", {
-    id: "openpiMark",
+    id: "berrymindMark",
     x1: "8",
     y1: "4",
     x2: "56",
     y2: "60",
     gradientUnits: "userSpaceOnUse",
   });
-  grad.appendChild(svgEl(doc, "stop", { class: "mark-a", offset: "0", "stop-color": "#5eead4" }));
-  grad.appendChild(svgEl(doc, "stop", { class: "mark-b", offset: "1", "stop-color": "#7cb8ff" }));
+  grad.appendChild(svgEl(doc, "stop", { class: "mark-a", offset: "0", "stop-color": "#9a4d73" }));
+  grad.appendChild(svgEl(doc, "stop", { class: "mark-b", offset: "1", "stop-color": "#d67aa8" }));
   defs.appendChild(grad);
   svg.appendChild(defs);
   const stroke = {
     fill: "none",
-    stroke: "url(#openpiMark)",
+    stroke: "url(#berrymindMark)",
     "stroke-width": "4.4",
     "stroke-linecap": "round",
   };
@@ -59,14 +61,14 @@ export function appendBrandMark(doc: Document, host: HTMLElement): void {
     cy: "32",
     r: "27.5",
     fill: "none",
-    stroke: "url(#openpiMark)",
+    stroke: "url(#berrymindMark)",
     "stroke-width": "1.7",
     "stroke-linecap": "round",
     "stroke-dasharray": "128 12 20 14",
   }));
-  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "32", cy: "4.5", r: "1.8", fill: "#5eead4" }));
-  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "57.2", cy: "42", r: "1.6", fill: "#7cb8ff" }));
-  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "8.4", cy: "46", r: "1.5", fill: "#7ec8b8" }));
+  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "32", cy: "4.5", r: "1.8", fill: "#d67aa8" }));
+  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "57.2", cy: "42", r: "1.6", fill: "#9a4d73" }));
+  svg.appendChild(svgEl(doc, "circle", { class: "mark-node", cx: "8.4", cy: "46", r: "1.5", fill: "#e7b3cc" }));
   svg.appendChild(svgEl(doc, "path", { ...stroke, d: "M18 23h28" }));
   svg.appendChild(svgEl(doc, "path", { ...stroke, d: "M26.2 23c0 13-1.4 18.2-6.4 21.2" }));
   svg.appendChild(svgEl(doc, "path", { ...stroke, d: "M38.2 23c.6 14.2 2.4 19.6 8.4 21.6" }));
