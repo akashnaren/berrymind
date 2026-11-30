@@ -209,7 +209,7 @@ def main() -> None:
     runtime.configure()
     hosts = listen_hosts()
     print(
-        f"OpenPi 1.0 on {','.join(hosts)}:{runtime.PORT} model={runtime.MODEL} "
+        f"BerryMind 1.0 on {','.join(hosts)}:{runtime.PORT} model={runtime.MODEL} "
         f"flash={mode_table().get('flash')} pro={mode_table().get('pro')} "
         f"slots={runtime.INFER_SLOTS} cache_ttl={runtime.HEALTH_CACHE_TTL}s "
         f"brain=pi4 search=pi2 dataset=pi3",

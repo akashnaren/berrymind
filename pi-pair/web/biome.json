@@ -4,7 +4,7 @@
     "enabled": false
   },
   "files": {
-    "includes": ["src/**/*.{js,mjs,ts}", "tests/**/*.mjs", "*.mjs", "tailwind.config.js"],
+    "includes": ["src/**/*.ts", "tests/**/*.ts", "build.ts", "compile-css.ts", "tailwind.config.ts"],
     "ignoreUnknown": true
   },
   "formatter": {

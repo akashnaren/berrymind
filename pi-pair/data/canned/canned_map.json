@@ -8,7 +8,7 @@
   "thank you": "Happy to help.",
   "bye": "Bye! Come back anytime.",
   "goodbye": "Goodbye! Come back anytime.",
-  "who are you": "I'm OpenPi. How can I help?",
+  "who are you": "I'm BerryMind. How can I help?",
   "what can you do": "Answer known turns from the canned map instantly; route novel turns to pi4; never generate on pi2/pi3.",
   "status": "Mesh nominal: pi4 generative brain; pi3 cache/train host; pi2 health/mirror.",
   "mesh status": "Private 3-Pi mesh up. Cache probe first; misses go to pi4 only.",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""OpenPi nightly downtime banner: serves banner.html for every path with 503 + Retry-After."""
+"""BerryMind nightly downtime banner: serves banner.html for every path with 503 + Retry-After."""
 
 import datetime
 import os
@@ -27,7 +27,7 @@ def retry_after(now=None):
 
 
 class H(BaseHTTPRequestHandler):
-    server_version = "OpenPiBanner"
+    server_version = "BerryMindBanner"
     sys_version = ""
 
     def _send(self, body=True):
@@ -37,6 +37,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Retry-After", str(retry_after()))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-OpenPi-Downtime", "1")
+        self.send_header("X-BerryMind-Downtime", "1")
         self.end_headers()
         if body:
             self.wfile.write(BODY)

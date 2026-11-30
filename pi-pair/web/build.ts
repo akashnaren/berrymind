@@ -1,11 +1,12 @@
 import * as esbuild from "esbuild";
-import * as sass from "sass";
 import fs from "fs";
-import path from "path";
 import { createRequire } from "module";
+import path from "path";
 import { fileURLToPath } from "url";
 import postcss from "postcss";
 import tailwindcss from "tailwindcss";
+import { compileNestedCss } from "./compile-css.ts";
+import tailwindConfig from "./tailwind.config.ts";
 
 const require = createRequire(import.meta.url);
 
@@ -15,12 +16,12 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const twSource = fs.readFileSync(path.join(root, "src/styles/tailwind.css"), "utf8");
 const tw = await postcss([
-  tailwindcss({ config: path.join(root, "tailwind.config.js") }),
+  tailwindcss({ config: tailwindConfig }),
 ]).process(twSource, { from: undefined });
 
-const compiled = sass.compile(path.join(root, "src/styles/main.scss"), {
-  style: "compressed",
-});
+const compiledCss = compileNestedCss(
+  fs.readFileSync(path.join(root, "src/styles/main.css"), "utf8"),
+);
 const katexRoot = path.dirname(require.resolve("katex/package.json"));
 const fontSrc = path.join(katexRoot, "dist/fonts");
 let katexCss = fs.readFileSync(path.join(katexRoot, "dist/katex.min.css"), "utf8");
@@ -59,7 +60,7 @@ fs.copyFileSync(path.join(plotlyRoot, "plotly-basic.min.js"), path.join(outDir, 
 fs.copyFileSync(path.join(plotlyRoot, "LICENSE"), path.join(outDir, "plotly-license.txt"));
 fs.writeFileSync(
   path.join(outDir, "mesh.css"),
-  `${imports.join("")}\n${tw.css}\n${compiled.css}\n${katexCss}`,
+  `${imports.join("")}\n${tw.css}\n${compiledCss}\n${katexCss}`,
 );
 const pub = path.join(root, "public");
 fs.copyFileSync(path.join(pub, "index.html"), path.join(outDir, "index.html"));

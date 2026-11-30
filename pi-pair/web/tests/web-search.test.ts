@@ -1,7 +1,7 @@
 import fs from "fs";
 import { register } from "node:module";
 
-await register("./support/ts-resolve.mjs", import.meta.url);
+await register("./support/ts-resolve.ts", import.meta.url);
 const { WEB_SEARCH_KEY, readWebSearch, writeWebSearch } = await import("../src/chat/web-search.ts");
 const { chatBody } = await import("../src/chat/history.ts");
 
@@ -53,7 +53,7 @@ if (settings.includes("webSearch") || settings.includes("web_search")) {
   throw new Error("search toggle was stored with page settings");
 }
 
-const scss = fs.readFileSync(new URL("../src/styles/main.scss", import.meta.url), "utf8");
+const scss = fs.readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
 if (!scss.includes(".search-btn") || !scss.includes(".model-trigger")) {
   throw new Error("search control has no style");
 }

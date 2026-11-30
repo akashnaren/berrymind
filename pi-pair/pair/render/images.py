@@ -20,7 +20,7 @@ from pair.search.lookup import _open_pinned, _pin_for, _PinHTTP, _PinHTTPS
 
 SEARCH_API = "https://en.wikipedia.org/w/api.php"
 SUMMARY_API = "https://en.wikipedia.org/api/rest_v1/page/summary/"
-USER_AGENT = "PiGPT/1.0 (local chat image cards; +https://github.com/akashnaren/raspberry-pi-fun)"
+USER_AGENT = "BerryMind/1.0 (local chat image cards; +https://github.com/akashnaren/raspberry-pi-fun)"
 FETCH_TIMEOUT = 2.5
 JOB_BUDGET_S = 4.0
 MAX_CARDS = 4

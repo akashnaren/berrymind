@@ -34,7 +34,7 @@ pretty_name: Pi mesh labels
 
 # pi-mesh-labels
 
-Public votes from the OpenPi mesh. Each row is a vote (`up` or `down`) and HMAC-SHA256 of the prompt, the answer, and an optional correction. The key is `PI_PAIR_LABEL_PEPPER` on the dataset host. It is not a bare SHA-256 of the text.
+Public votes from the BerryMind mesh. Each row is a vote (`up` or `down`) and HMAC-SHA256 of the prompt, the answer, and an optional correction. The key is `PI_PAIR_LABEL_PEPPER` on the dataset host. It is not a bare SHA-256 of the text.
 
 Raw chat is not in this dataset. The upload token is `HF_TOKEN` on the dataset host. Leave it unset until a public dataset is approved. Neither value is in this repo.
 """

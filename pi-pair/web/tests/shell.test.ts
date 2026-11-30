@@ -1,5 +1,5 @@
 import fs from "fs";
-import { webSource } from "./support/source.mjs";
+import { webSource } from "./support/source.ts";
 import { register } from "node:module";
 import { parseHTML } from "linkedom";
 import { scrubAssistant } from "../src/chat/copy.ts";
@@ -26,7 +26,7 @@ if (!fenced.includes("```chart") || !fenced.includes("Flash mode")) {
   throw new Error("a chart fence was scrubbed: " + fenced);
 }
 
-await register("./support/ts-resolve.mjs", import.meta.url);
+await register("./support/ts-resolve.ts", import.meta.url);
 
 const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const { document, window } = parseHTML(html);
@@ -181,7 +181,7 @@ const brand = document.getElementById("brand");
 if (!brand.classList.contains("brand-logo")) throw new Error("idle header is not the logo");
 if (brand.classList.contains("brand-title")) throw new Error("idle header showed the title");
 if (!document.querySelector("#brandMark svg")) throw new Error("mark was not drawn");
-if (!document.getElementById("brandName").textContent.includes("OpenPi")) {
+if (!document.getElementById("brandName").textContent.includes("BerryMind")) {
   throw new Error("title text is missing");
 }
 box.value = "";
@@ -369,9 +369,9 @@ followStream.push({ choices: [{ delta: { content: "Sunset looks red." } }] });
 followStream.end();
 await new Promise((resolve) => setTimeout(resolve, 80));
 
-const css = fs.readFileSync(new URL("../src/styles/main.scss", import.meta.url), "utf8");
+const css = fs.readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
 const titleRule = css.slice(css.indexOf(".brand.brand-title .brand-name"), css.indexOf(".brand.brand-title .brand-name") + 220);
-if (!/opacity:\s*1/.test(titleRule)) throw new Error("the OpenPi title still waits on an animation");
+if (!/opacity:\s*1/.test(titleRule)) throw new Error("the BerryMind title still waits on an animation");
 if (!/html,\s*body\s*\{[^}]*overflow:\s*hidden/s.test(css)) {
   throw new Error("the page shell can still scroll");
 }
@@ -454,7 +454,7 @@ if (
 if (
   !links ||
   !linkNav ||
-  linkNav.getAttribute("aria-label") !== "OpenPi links" ||
+  linkNav.getAttribute("aria-label") !== "BerryMind links" ||
   !links.closest(".composer-wrap") ||
   linkNav.querySelectorAll("a").length !== 2 ||
   document.querySelector(".composer-pill-div") ||

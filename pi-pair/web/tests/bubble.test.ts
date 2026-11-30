@@ -2,7 +2,7 @@ import fs from "fs";
 import { register } from "node:module";
 import { parseHTML } from "linkedom";
 
-await register("./support/ts-resolve.mjs", import.meta.url);
+await register("./support/ts-resolve.ts", import.meta.url);
 
 const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const { document, window } = parseHTML(html);

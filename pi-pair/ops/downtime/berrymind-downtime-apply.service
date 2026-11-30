@@ -1,0 +1,11 @@
+[Unit]
+Description=BerryMind nightly downtime: apply state for current PT time (23:00-07:00 = banner)
+After=pi-pair.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/berrymind-downtime/berrymind-downtime.sh auto
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target

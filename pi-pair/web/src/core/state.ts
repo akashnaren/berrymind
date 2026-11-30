@@ -1,5 +1,6 @@
 import { readWebSearch } from "../chat/web-search";
 import { browserStorage, loadSettings } from "./settings";
+import { TURNS_KEY } from "./storage-keys";
 import { storedId } from "./session";
 import type { ModelMode, PageSettings, ThinkLevel } from "./settings";
 import type { DocCard } from "../attach/message";
@@ -63,7 +64,7 @@ interface Ui {
   ringTitleTimer: number;
 }
 
-export const TURNS_KEY = "openpi.transcript";
+export { TURNS_KEY };
 export const CHAT_KEY = "pi-chat";
 export const CLIENT_KEY = "pi-client";
 export const ATTACH_BYTES = 4 * 1024 * 1024;

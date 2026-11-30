@@ -1,10 +1,13 @@
 /** Session-only Search control. Unset is on. "0" is an explicit off for this session. */
 
-export const WEB_SEARCH_KEY = "openpi.webSearch";
+import { WEB_SEARCH_KEY, migrateStorageKeys } from "../core/storage-keys";
+
+export { WEB_SEARCH_KEY };
 
 export function readWebSearch(storage: Storage | null): boolean {
   if (!storage) return true;
   try {
+    migrateStorageKeys(storage);
     return storage.getItem(WEB_SEARCH_KEY) !== "0";
   } catch {
     return true;

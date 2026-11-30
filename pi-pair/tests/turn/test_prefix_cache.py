@@ -285,7 +285,7 @@ class PrefixCache(unittest.TestCase):
 
     def test_no_user_row_keeps_the_notes(self) -> None:
         rows = [
-            {"role": "system", "content": "You are OpenPi."},
+            {"role": "system", "content": "You are BerryMind."},
             {"role": "system", "content": "The user said: the locker code is 4182"},
             {"role": "system", "content": "Summary:\nCanberra."},
             {"role": "system", "content": "Keep the answer short."},

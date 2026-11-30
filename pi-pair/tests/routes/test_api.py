@@ -525,14 +525,16 @@ class PublicApi(unittest.TestCase):
 
         alias, _headers, alias_raw = self._open("GET", "/swagger.json")
         self.assertEqual(alias, 200)
-        self.assertEqual(json.loads(alias_raw.decode())["info"]["title"], "OpenPi API")
+        self.assertEqual(
+            json.loads(alias_raw.decode())["info"]["title"], "BerryMind API"
+        )
 
         for path in ("/docs", "/docs/", "/swagger", "/swagger/"):
             page_status, page_headers, page = self._open("GET", path)
             self.assertEqual(page_status, 200, path)
             self.assertIn("text/html", page_headers.get("content-type", ""))
             text = page.decode()
-            self.assertIn("OpenPi API docs", text)
+            self.assertIn("BerryMind API docs", text)
             self.assertNotIn("Pi GPT", text)
             self.assertIn("/openapi.json", text)
             self.assertIn("swagger-ui-bundle", text)

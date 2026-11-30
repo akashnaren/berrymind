@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi GPT 1.0 — multi-user chat, Ollama + llama.cpp. Port 18080. Stdlib only.
+"""BerryMind 1.0 — multi-user chat, Ollama + llama.cpp. Port 18080. Stdlib only.
 
 Start: python3 mini_chat.py
 """

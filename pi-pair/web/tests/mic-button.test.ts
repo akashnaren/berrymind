@@ -1,5 +1,5 @@
 import fs from "fs";
-import { webSource } from "./support/source.mjs";
+import { webSource } from "./support/source.ts";
 import {
   MIC_OFF_CLASS,
   MIC_OFF_COLOR,
@@ -78,7 +78,7 @@ if (!classes.has(MIC_OFF_CLASS) || classes.has(MIC_ON_CLASS) || classes.has("on"
   throw new Error("mic stayed listening after it was turned off: " + [...classes].join(" "));
 }
 
-const scss = fs.readFileSync(new URL("../src/styles/main.scss", import.meta.url), "utf8");
+const scss = fs.readFileSync(new URL("../src/styles/main.css", import.meta.url), "utf8");
 const offRule = nestedBlock(scss, "#btnVoice", "&.mic-off");
 const onRule = nestedBlock(scss, "#btnVoice", "&.mic-on {");
 const hoverRule = nestedBlock(scss, "#btnVoice", "&.mic-on:hover");
