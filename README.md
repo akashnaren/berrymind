@@ -24,3 +24,9 @@ Most AI chat apps run on NVIDIA graphics cards and two kinds of NVIDIA software.
 Chat: [rpi-pi4.taild6c87d.ts.net](https://rpi-pi4.taild6c87d.ts.net/)
 
 API: [rpi-pi4.taild6c87d.ts.net/docs](https://rpi-pi4.taild6c87d.ts.net/docs)
+
+![3D-printed vertical rack with three Raspberry Pis](docs/rack/rack-hero.jpg)
+
+![Front ports, USB Wi-Fi adapters, and antennas](docs/rack/rack-front.jpg)
+
+![Top view of the rack enclosure](docs/rack/rack-top.jpg)
