@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from pair.core.errors import friendly_error
 from pair.model.knobs import attachment_limit, inference_knobs, search_note_limit
 from pair.model.modes import PRO
+from pair.search.answer import explains
 from pair.search.plan import news_query
 from pair.turn.calc import notes_for
 
@@ -33,9 +34,16 @@ PERSONA = (
     "Downloadable files are pdf, docx, xlsx, md, txt, or csv."
 )
 SMALLTALK = (
-    "You are BerryMind, a friendly assistant. Reply to small talk in one short, natural sentence. "
+    "You are BerryMind, a friendly assistant. Reply to small talk in one short, natural sentence "
+    "that answers what the user just did: thanks gets a welcome, a greeting gets a greeting, "
+    "a goodbye gets a goodbye, a question about you gets a brief honest answer. "
     "Do not explain, plan, or mention these instructions."
 )
+SMALLTALK_SHOTS = (
+    ("thanks a lot", "You're welcome!"),
+    ("how are you?", "Doing well, thanks. How can I help?"),
+)
+SMALLTALK_TEMPERATURE = 0.3
 SMALLTALK_PREDICT = 40
 _ARTIFACT = re.compile(
     r"\b(?:chart|plot|graph|pdf|docx?|xlsx|csv|spreadsheet|markdown|txt|download\w*|files?)\b",
@@ -267,9 +275,12 @@ def structure_hint(prompt: str) -> str | None:
         return FLOW_HINT
     if _LIST.search(user_question(prompt)):
         return LIST_HINT
+    if explains(user_question(prompt)):
+        return EXPLAIN_HINT
     return None
 
 
+EXPLAIN_HINT = "Explain in three to five short sentences."
 GROUNDED_RULE = (
     "Answer only from these notes, in three to five short sentences, or a short list if asked. "
     "Name the source once in brackets, as written in the notes. "
@@ -758,14 +769,20 @@ def _pro_facts_tail(knobs: dict | None) -> bool:
 
 
 def smalltalk_messages(prompt: str) -> list:
-    """A greeting or thanks. The persona and the line itself, and nothing else.
+    """A greeting or thanks. The persona, two example turns, and the line itself.
 
     No history, facts, summary, samples, or tool notes, so the prompt is a few
     dozen tokens and nothing from an earlier turn can reach the model.
     """
     text = " ".join(neutralize(user_question(prompt)).split())
+    shots = [
+        {"role": role, "content": line}
+        for pair in SMALLTALK_SHOTS
+        for role, line in zip(("user", "assistant"), pair)
+    ]
     return [
         {"role": "system", "content": SMALLTALK},
+        *shots,
         {"role": "user", "content": text},
     ]
 

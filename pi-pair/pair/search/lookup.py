@@ -19,7 +19,8 @@ import socket
 import ssl
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import TimeoutError as FuturesTimeout
 from ipaddress import ip_address, ip_network
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
@@ -51,11 +52,13 @@ from pair.search.answer import (
     quote_from_stooq,
     quote_from_yahoo,
     quote_miss,
+    rank_pages,
     render_attribute,
     render_capital,
     render_quote,
     render_weather,
     settled,
+    stems,
     value_refs,
 )
 from pair.search.html_text import (
@@ -64,11 +67,12 @@ from pair.search.html_text import (
     parse_news_rss,
     parse_wiki_search,
 )
-from pair.search.plan import Plan, news_query, understand
+from pair.search.plan import MEASURES, Plan, news_query, understand
 
 NEWS_URL = "https://news.google.com/rss/search"
 WIKI_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
 WIKI_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
+WIKI_API = "https://en.wikipedia.org/w/api.php"
 HN_URL = "https://hn.algolia.com/api/v1/search"
 DDG_LITE = "https://lite.duckduckgo.com/lite/"
 DDG_HTML = "https://html.duckduckgo.com/html/"
@@ -83,6 +87,7 @@ USER_AGENT = "BerryMind/1.0 (+https://github.com/akashnaren/berrymind)"
 # One feed fetch. The whole set has to finish inside the turn budget.
 SEARCH_TIMEOUT = 3
 TOTAL_BUDGET = 4.0
+HEDGE_S = 1.5
 QUERY_CAP = 240
 DEFAULT_RESULTS = 3
 MAX_RESULTS = 10
@@ -606,8 +611,10 @@ def _session_get(url: str, timeout: float, cap: int) -> tuple[bytes, str]:
     raise ValueError("redirect")
 
 
-def _fetch(url: str, opener, timeout: float, cap: int, data=None) -> tuple[bytes, str]:
-    if opener is None and data is None and _session_host(url):
+def _fetch(
+    url: str, opener, timeout: float, cap: int, data=None, pooled: bool = True
+) -> tuple[bytes, str]:
+    if pooled and opener is None and data is None and _session_host(url):
         return _session_get(url, timeout, cap)
     current = url
     redirects = 0
@@ -802,13 +809,35 @@ def _pack(results: list[dict], limit: int) -> dict:
 
 
 def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
-    """One extra try when a cold handshake fails and time is still left."""
+    """A cold handshake can hang for seconds. Start a second try if the first
+    has not answered in HEDGE_S (or failed), and take whichever answers first."""
+
+    def attempt(pooled: bool) -> tuple[bytes, str]:
+        left = _wide_left(deadline)
+        return _fetch(url, opener, left, PAGE_READ_CAP, pooled=pooled)
+
+    pool = ThreadPoolExecutor(max_workers=2)
     try:
-        return _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
-    except (TimeoutError, socket.timeout, OSError, URLError):
-        if deadline - time.monotonic() <= 0.5:
-            raise
-        return _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
+        tries = [pool.submit(attempt, True)]
+        done, _pending = wait(tries, timeout=HEDGE_S)
+        if not done or tries[0].exception() is not None:
+            if deadline - time.monotonic() > 0.5:
+                # The pooled socket may be the one that hangs; the retry opens its own.
+                tries.append(pool.submit(attempt, False))
+        error: BaseException = TimeoutError("budget")
+        try:
+            for finished in as_completed(
+                tries, timeout=max(0.1, deadline - time.monotonic())
+            ):
+                try:
+                    return finished.result()
+                except Exception as failed:
+                    error = failed
+        except FuturesTimeout:
+            pass
+        raise error
+    finally:
+        pool.shutdown(wait=False)
 
 
 def _geocode(name: str, opener, deadline: float) -> list[dict]:
@@ -968,29 +997,54 @@ def _quote(symbol: str, opener, deadline: float) -> dict | None:
     return None
 
 
-def _wiki_page(query: str, terms: str, opener, deadline: float) -> dict | None:
-    """The summary of the search hit whose title and snippet best hold the asked terms."""
-    url = WIKI_URL + "?" + urlencode({"q": query, "limit": "3"})
+def _wiki_page(
+    query: str,
+    subject: str,
+    opener,
+    deadline: float,
+    phrase: str = "",
+    intro: bool = False,
+) -> dict | None:
+    """The page for what the question is about, chosen by title rather than search order.
+
+    `intro` reads the whole opening section, which is where a figure lives;
+    the summary is only its first paragraph.
+    """
+    url = WIKI_URL + "?" + urlencode({"q": query, "limit": "5"})
     body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
     pages = [p for p in json.loads(_decode(body) or "{}").get("pages") or [] if p]
-    want = set(name_words(terms))
-
-    def fit(page: dict) -> tuple[int, int]:
-        title = set(name_words(page.get("title")))
-        text = name_words(f"{page.get('description')} {page.get('excerpt')}")
-        return len(want & title), len(want & (title | set(text)))
-
-    best = max(pages, key=fit, default=None)
+    best = rank_pages(pages, subject, phrase, query)
     key = str((best or {}).get("key") or "").strip().replace(" ", "_")
     if not key:
         return None
-    body, _ctype = _fetch(
-        WIKI_SUMMARY + quote(key, safe="()_-:'."),
-        opener,
-        _time_left(deadline),
-        PAGE_READ_CAP,
-    )
-    page = json.loads(_decode(body) or "{}")
+    if intro:
+        params = {
+            "action": "query",
+            "prop": "extracts",
+            "exintro": "1",
+            "explaintext": "1",
+            "redirects": "1",
+            "titles": key,
+            "format": "json",
+        }
+        body, _ctype = _fetch(
+            WIKI_API + "?" + urlencode(params),
+            opener,
+            _time_left(deadline),
+            PAGE_READ_CAP,
+        )
+        found = (json.loads(_decode(body) or "{}").get("query") or {}).get(
+            "pages"
+        ) or {}
+        page = next((p for p in found.values() if isinstance(p, dict)), {})
+    else:
+        body, _ctype = _fetch(
+            WIKI_SUMMARY + quote(key, safe="()_-:'."),
+            opener,
+            _time_left(deadline),
+            PAGE_READ_CAP,
+        )
+        page = json.loads(_decode(body) or "{}")
     page["key"] = key
     return page if isinstance(page, dict) else None
 
@@ -1009,12 +1063,13 @@ def _wiki_source(page: dict, text: str, answer: bool) -> dict:
 
 def _wiki_fact(plan: Plan, opener, deadline: float) -> dict | None:
     """The sentence of the best page that holds the asked attribute, copied not rewritten."""
-    page = _wiki_page(f"{plan.entity} {plan.attr}", plan.entity, opener, deadline)
+    phrase = f"{plan.attr} of {plan.entity}"
+    ask = phrase if plan.attr in MEASURES else plan.query
+    page = _wiki_page(ask, plan.entity, opener, deadline, phrase=phrase, intro=True)
     if not page:
         return None
     sentence = extract_fact(
-        f"{plan.attr} of {plan.entity}",
-        " ".join(str(page.get("extract") or "").split()),
+        phrase, " ".join(str(page.get("extract") or "").split()), plan.numeric
     )
     if not sentence:
         return None
@@ -1070,11 +1125,7 @@ def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
             lambda ask: _wd_search(ask[0], ask[1], opener, deadline),
             ((plan.entity, "item"), (plan.attr, "property")),
         )
-    exact = [
-        r
-        for r in items
-        if str(r.get("label") or "").casefold() == plan.entity.casefold()
-    ]
+    exact = [r for r in items if stems(r.get("label")) == stems(plan.entity)]
     pool_ids = [str(r["id"]) for r in exact or items if r.get("id")]
     if not pool_ids or not props:
         return None

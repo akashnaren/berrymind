@@ -512,15 +512,23 @@ def entity_label(payload, qid: str = "") -> str:
     return str(english.get("value") or "")
 
 
-def extract_fact(subject: str, extract: str) -> str:
-    """One sentence from a Wikipedia extract that names the asked attribute."""
+_NUMBER_UNIT = re.compile(
+    r"\d[\d,.]*\s*(?:[a-zA-Z\u00b0%\u00b5\u22c5\u00b2\u00b3/\u2212-]+)"
+)
+
+
+def extract_fact(subject: str, extract: str, numeric: bool = False) -> str:
+    """One sentence from a Wikipedia extract that names the asked attribute.
+
+    For a measurable attribute a sentence that gives a number and unit wins.
+    """
     attribute, _, target = (subject or "").lower().partition(" of ")
     attr_words = _words(attribute)
     target_words = _words(target)
     if not attr_words:
         return ""
     best = ""
-    best_key = (-1, -1, 0)
+    best_key = (-1, -1, -1, 0)
     for index, sentence in enumerate(_SENTENCE.split(extract or "")):
         text = " ".join(sentence.split())
         if not text:
@@ -530,11 +538,73 @@ def extract_fact(subject: str, extract: str) -> str:
         if attr_hit == 0:
             continue
         target_hit = sum(word in low for word in target_words)
-        key = (attr_hit + target_hit, attr_hit, -index)
+        figure = int(numeric and bool(_NUMBER_UNIT.search(text)))
+        key = (figure, attr_hit + target_hit, attr_hit, -index)
         if key > best_key:
             best_key = key
             best = text
     return best
+
+
+def _stem(word: str) -> str:
+    return (
+        word[:-1] if len(word) > 3 and word.endswith("s") and word[-2] != "s" else word
+    )
+
+
+def stems(text) -> set[str]:
+    """Lowercase words with a plural s dropped, to compare a title with a subject."""
+    return {_stem(word) for word in name_words(text)}
+
+
+_NOT_AN_ARTICLE = re.compile(
+    r"^(?:index|list|topics?|disambiguation)\b|may refer", re.I
+)
+
+
+_QUESTION_WORDS = frozenset(
+    stems("who what when where which how why is are was did does do the of a an")
+)
+
+
+def rank_pages(pages, subject: str, phrase: str = "", query: str = "") -> dict | None:
+    """The search hit whose title is the subject itself, not a page near it.
+
+    A title equal to the whole asked phrase wins, then one equal to the
+    subject (plural-normalized). Acronym, list, index and disambiguation
+    pages lose, and a longer title (Far side of the Moon) ranks below the
+    plain one when that exists. Words of the question beyond the subject
+    (founded, tallest) that a page's snippet shares favour it, so the page
+    that answers beats the namesake. Search order breaks ties.
+    """
+    want, full = stems(subject), stems(phrase)
+    extra = stems(query) - want - full - _QUESTION_WORDS
+
+    def score(item) -> tuple[float, int]:
+        index, page = item
+        title = str(page.get("title") or "")
+        held = stems(title)
+        points = 0.0
+        if full and held == full:
+            points += 4
+        elif held == want:
+            points += 3
+        elif want <= held:
+            points += 1
+        elif not held & (want | full):
+            points -= 2
+        if title.isupper() and len(title) <= 6 and not subject.isupper():
+            points -= 3
+        about = f"{page.get('description')} {page.get('excerpt')}"
+        if _NOT_AN_ARTICLE.search(str(page.get("description") or "")) or (
+            "(disambiguation)" in title or title.casefold().startswith("list of")
+        ):
+            points -= 3
+        points += 0.1 * len(want & stems(about)) + 2.0 * len(extra & stems(about))
+        return points, -index
+
+    best = max(enumerate(pages or []), key=score, default=None)
+    return best[1] if best else None
 
 
 def claim_values(claims, prop: str, limit: int = 3) -> list[dict]:
@@ -661,19 +731,68 @@ def _strip_meta(text: str) -> str:
     return "\n".join(kept).strip()
 
 
+_UNHELPFUL = re.compile(
+    r"\b(?:couldn't|could not|can't|cannot|don't have|do not have|no (?:reliable )?information|"
+    r"unable|not able|not sure)\b",
+    re.I,
+)
+
+
+def _source_names(sources) -> list[str]:
+    names = []
+    for item in dedupe(sources or [], 3):
+        name = " ".join(str(item.get("source") or "").split())
+        if not name:
+            name = (urlparse(str(item.get("url") or "")).hostname or "").removeprefix(
+                "www."
+            )
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def cite_sources(reply: str, note) -> str:
+    """Retrieved notes are never dropped: an empty or empty-handed reply becomes
+    the note headlines, and any other reply that names none of its sources gets them."""
+    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
+        return reply
+    sources = note.get("sources") or []
+    lines = [headline(item) for item in dedupe(sources, 3)]
+    lines = [line for line in lines if line not in ("- ", "-")]
+    text = (reply or "").strip()
+    if lines and (not text or (len(text) < 220 and _UNHELPFUL.search(text))):
+        return "\n".join(lines)
+    names = _source_names(sources)
+    if not text or not names or any(n.casefold() in text.casefold() for n in names):
+        return reply
+    return f"{text}\n\nSources: {', '.join(names)}"
+
+
 def ground_reply(reply: str, note) -> str:
-    """Drop a reply that states a number or date the notes do not contain."""
+    """Drop a reply that states a number or date the notes do not contain, then cite."""
     text = _strip_meta(reply)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return text
     notes = str(note.get("prompt_note") or note.get("context") or "")
-    if not notes or not invented(text, notes):
+    if notes and invented(text, notes):
+        lines = [headline(item) for item in dedupe(note.get("sources") or [], 3)]
+        lines = [line for line in lines if line not in ("- ", "-")]
+        if lines:
+            return "\n".join(lines)
+    return cite_sources(text, note)
+
+
+def explains(question: str) -> bool:
+    return understand(question).attr == "explain"
+
+
+def limit_sentences(text: str, count: int = 5) -> str:
+    """Whole sentences up to `count`. Lists and code stay as written."""
+    body = (text or "").strip()
+    if "```" in body or re.search(r"(?m)^\s*(?:[-*\u2022]|\d+[.)])\s", body):
         return text
-    lines = [headline(item) for item in dedupe(note.get("sources") or [], 3)]
-    lines = [line for line in lines if line not in ("- ", "-")]
-    if lines:
-        return "\n".join(lines)
-    return text
+    parts = _SENTENCE.split(body)
+    return " ".join(parts[:count]) if len(parts) > count else text
 
 
 def topic_note(note) -> bool:

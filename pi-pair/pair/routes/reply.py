@@ -21,7 +21,7 @@ from pair.routes.chat import (
 from pair.routes.memory import _memory_prompt
 from pair.routes.search import _searched, _source_count
 from pair.routes.status import _claim_wait, mode_fields
-from pair.search.answer import ground_reply, settle_search
+from pair.search.answer import explains, ground_reply, limit_sentences, settle_search
 from pair.turn.abilities import (
     JSON_RETRY,
     clean_reply,
@@ -40,7 +40,12 @@ from pair.turn.assist import (
     stream_release,
     strip_scaffold,
 )
-from pair.turn.shape import public_failure, structure_hint, turns_for_memory
+from pair.turn.shape import (
+    public_failure,
+    structure_hint,
+    turns_for_memory,
+    user_question,
+)
 
 KEEPALIVE_S = 5.0
 
@@ -74,6 +79,8 @@ def tidy_reply(text: str, prompt: str, small: bool) -> str:
     cleaned = strip_scaffold(text, small)
     if small and (not cleaned.strip() or hardware_self(cleaned)):
         return smalltalk_reply(prompt)
+    if explains(user_question(prompt)):
+        return limit_sentences(cleaned)
     return cleaned
 
 

@@ -44,6 +44,7 @@ HITS = {
     "Zorpco": ["Q42"],
     "Vell war": ["Q43"],
     "Quibland": ["Q44"],
+    "Sweden": ["Q34", "Q35"],
 }
 # Property search: id and label, in Wikidata's order.
 PROP_HITS = {
@@ -52,6 +53,7 @@ PROP_HITS = {
     "found": [("P571", "inception"), ("P112", "founded by")],
     "end time": [("P582", "end time")],
     "president": [("P6", "head of government")],
+    "currency": [("P38", "currency")],
 }
 # Geocoder candidates by name: a village called La, then what "LA" is an alias of.
 PLACES = {
@@ -96,6 +98,8 @@ LABELS = {
     "Q42": "Zorpco",
     "Q43": "Vell war",
     "Q44": "Quibland",
+    "Q34": "Sweden",
+    "Q35": "Swedish Crown",
 }
 PROPS = {
     ("Q2", "P36"): _claim(id="Q20"),
@@ -109,6 +113,8 @@ PROPS = {
     ),
     ("Q42", "P112"): _claim(id="Q60") + _claim(id="Q50"),
     ("Q43", "P582"): _claim("time", time="+1945-09-02T00:00:00Z", precision=11),
+    ("Q34", "P38"): _claim(id="Q36"),
+    ("Q35", "P38"): _claim(id="Q37"),
     ("Q44", "P1539"): _claim("quantity", amount="+1", unit="1"),
     ("Q44", "P1082"): [
         _dated("+500", "+2001-00-00T00:00:00Z"),
@@ -116,7 +122,16 @@ PROPS = {
         _dated("+700", "+2010-00-00T00:00:00Z"),
     ],
 }
-SITELINKS = {"Q2": 12, "Q3": 240, "Q5": 40, "Q6": 40, "Q40": 5, "Q41": 90}
+SITELINKS = {
+    "Q2": 12,
+    "Q3": 240,
+    "Q5": 40,
+    "Q6": 40,
+    "Q40": 5,
+    "Q41": 90,
+    "Q34": 50,
+    "Q35": 500,
+}
 CITIES = {
     "Q20": "Smallton",
     "Q30": "Bigburg",
@@ -131,6 +146,10 @@ CITIES = {
     "Q42": "Zorpco",
     "Q43": "Vell war",
     "Q44": "Quibland",
+    "Q34": "Sweden",
+    "P38": "currency",
+    "Q36": "Swedish krona",
+    "Q37": "Crown",
 }
 
 # What a person types, the place we search for, and the capital that wins.
@@ -222,7 +241,12 @@ def opener(request, timeout=None):
         }
     elif url.path.endswith("/rest.php/v1/search/page"):
         title = query["q"][0].split()[-1].capitalize()
-        body = {"pages": [{"key": title, "title": title}]}
+        body = {
+            "pages": WIKI_SEARCH.get(query["q"][0]) or [{"key": title, "title": title}]
+        }
+    elif url.netloc == "en.wikipedia.org" and url.path.endswith("/w/api.php"):
+        title = query["titles"][0]
+        body = {"query": {"pages": {"1": {"title": title, **INTROS[title]}}}}
     elif "/api/rest_v1/page/summary/" in url.path:
         body = PAGES[url.path.rsplit("/", 1)[1]]
     elif url.path.endswith("/finance/search"):
@@ -242,6 +266,31 @@ def opener(request, timeout=None):
     return _Resp(json.dumps(body))
 
 
+# Wikipedia search hits in the order search returns them: the near-miss first.
+WIKI_SEARCH = {
+    "owls": [
+        {"key": "OWLS", "title": "OWLS", "description": "Aviation mnemonic"},
+        {"key": "Barn_owl", "title": "Barn owl", "description": "Index of animals"},
+        {"key": "Owl", "title": "Owl", "description": "Birds of prey"},
+    ],
+    "distance of Vell": [
+        {"key": "Far_side_of_Vell", "title": "Far side of Vell"},
+        {"key": "Vell", "title": "Vell"},
+        {"key": "Vell_(disambiguation)", "title": "Vell (disambiguation)"},
+    ],
+    "speed of light": [
+        {"key": "Faster-than-light", "title": "Faster-than-light"},
+        {"key": "Speed_of_light", "title": "Speed of light"},
+    ],
+}
+INTROS = {
+    "Vell": {
+        "extract": "Vell is a moon. It orbits at an average distance of 384,400 km from its world."
+    },
+    "Speed_of_light": {
+        "extract": "The speed of light is a constant. The speed of light in vacuum is exactly 299792458 m/s."
+    },
+}
 OPENED: list[tuple[str, str]] = []
 LONG = "Quibs are small. " + "They hum a lot, and that is all we know. " * 30
 PAGES = {
@@ -252,6 +301,7 @@ PAGES = {
         "extract": "Mercury may refer to:",
     },
     "Zebra": {"title": "Stripes", "extract": "A pattern of parallel bands."},
+    "Owl": {"title": "Owl", "extract": "Owls are birds of prey. They hunt at night."},
 }
 
 
@@ -318,6 +368,38 @@ class Places(unittest.TestCase):
         plan = understand("who is the president of Vell")
         self.assertIsNone(search._attribute(plan, opener, 1e12))
 
+    def test_a_topic_page_is_the_plain_entity_not_an_acronym_or_index_page(self):
+        found = lookup_web("fun fact about owls", opener=opener)
+        self.assertEqual(found["sources"][0]["title"], "Owl")
+        self.assertTrue(found["answer"].startswith("Owls are birds of prey."))
+
+    def test_an_attribute_follows_the_subject_entity_then_the_property(self):
+        for prompt, answer in (
+            ("currency of Sweden", "Sweden - currency: Swedish krona. (Wikidata)"),
+            (
+                "what currency does Sweden use",
+                "Sweden - currency: Swedish krona. (Wikidata)",
+            ),
+        ):
+            with self.subTest(prompt):
+                self.assertEqual(lookup_web(prompt, opener=opener)["answer"], answer)
+
+    def test_a_measure_wikidata_lacks_comes_from_the_page_that_is_the_subject(self):
+        for prompt, sentence in (
+            (
+                "distance to the Vell",
+                "It orbits at an average distance of 384,400 km from its world. (Wikipedia)",
+            ),
+            (
+                "how fast is light",
+                "The speed of light in vacuum is exactly 299792458 m/s. (Wikipedia)",
+            ),
+        ):
+            with self.subTest(prompt):
+                found = lookup_web(prompt, opener=opener)
+                self.assertEqual(found["answer"], sentence)
+                self.assertEqual(found["sources"][0]["source"], "Wikipedia")
+
     def test_company_names_resolve_through_yahoo_search(self):
         plan = understand("What's the Zorp stock price?")
         self.assertEqual((plan.kind, plan.entity), ("quote", "Zorp"))
@@ -365,7 +447,7 @@ class Places(unittest.TestCase):
             with self.subTest(ask):
                 self.assertEqual(pick_symbol(payload, ask), symbol)
         self.assertEqual(understand("how much is ethereum").kind, "quote")
-        self.assertEqual(understand("how much is 5+5").kind, "web")
+        self.assertEqual(understand("how much is 5+5").kind, "direct")
 
     def test_general_facts_ground_on_the_wikipedia_lead_or_not_at_all(self):
         said = lookup_web("fun fact about quibs", opener=opener)
@@ -388,7 +470,7 @@ class Places(unittest.TestCase):
             ("How does a transistor work?", "topic"),
             ("who invented the telephone", "fact"),
             ("write a poem about owls", "web"),
-            ("what is 12*4", "web"),
+            ("what is 12*4", "direct"),
             ("what do you think of my plan", "web"),
             ("weather in Oakland today", "weather"),
             ("what is the latest news", "news"),

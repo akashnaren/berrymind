@@ -39,6 +39,7 @@ from pair.turn.shape import (
     GROUNDED_RULE,
     NO_RESULTS_RULE,
     SMALLTALK_PREDICT,
+    SMALLTALK_TEMPERATURE,
     explanation_limit,
     grounded_messages,
     shape_messages,
@@ -496,12 +497,13 @@ class ChatRoutes:
         do_search = self._arm_search(decision, force_search, mesh)
         temperature = _cap_temperature(temperature, do_search)
         who = identity_line(prompt)
-        if who:
-            grounded = who
+        if who or decision.plan.local:
+            grounded = who or decision.plan.entity
             do_search = False
         elif decision.intent == CHAT and not do_search:
             # Small talk: a direct short reply. No search, facts, or history.
             self._smalltalk = True
+            temperature = min(temperature, SMALLTALK_TEMPERATURE)
             max_tokens = min(int(max_tokens or SMALLTALK_PREDICT), SMALLTALK_PREDICT)
         use_model = grounded is None
         slot = {"held": False, "waiting": False}
