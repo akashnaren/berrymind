@@ -13,6 +13,10 @@ from pair.search.answer import (
     DIRECT_READ_S,
     FORECAST_MISS,
     IDENTITY,
+    STRUCTURED_BUDGET,
+    capital_from_summary,
+    capital_from_wikidata,
+    capital_place,
     direct_miss,
     extract_fact,
     fact_subject,
@@ -23,6 +27,7 @@ from pair.search.answer import (
     news_token_cap,
     pack_results,
     pick_place,
+    pick_wikidata_id,
     quote_miss,
     render_quote,
     render_weather,
@@ -121,6 +126,28 @@ _WEATHER = (
     "Fremont, California: 62°F and partly cloudy. "
     "Today: high 68°F, low 51°F, 10% chance of rain. (Open-Meteo)"
 )
+_AU_SEARCH = {
+    "search": [
+        {
+            "id": "Q3235",
+            "label": "Australian Capital Territory",
+            "description": "territory of Australia",
+        },
+        {
+            "id": "Q408",
+            "label": "Australia",
+            "description": "country in Oceania",
+        },
+    ]
+}
+_AU_CLAIMS = {
+    "entities": {
+        "Q408": {
+            "claims": {"P36": [{"mainsnak": {"datavalue": {"value": {"id": "Q3114"}}}}]}
+        }
+    }
+}
+_AU_LABEL = {"entities": {"Q3114": {"labels": {"en": {"value": "Canberra"}}}}}
 _NVDA = (
     "NVDA is $152.55, up $2.06 (1.37%), as of Nov 30, 2026 4:00 PM EST. (Yahoo Finance)"
 )
@@ -159,6 +186,14 @@ def _fixture_opener(request, timeout=None):
         return _Resp(json.dumps(_BTC))
     if "news.google.com" in url:
         return _Resp(_NEWS)
+    if "wikidata.org" in url:
+        if "wbsearchentities" in url:
+            return _Resp(json.dumps(_AU_SEARCH))
+        if "ids=Q408" in url:
+            return _Resp(json.dumps(_AU_CLAIMS))
+        if "ids=Q3114" in url:
+            return _Resp(json.dumps(_AU_LABEL))
+        return _Resp("no", status=404)
     if "wikipedia.org/w/rest.php" in url:
         return _Resp(
             json.dumps({"pages": [{"key": "Australia", "title": "Australia"}]})
@@ -327,6 +362,9 @@ class DirectAnswers(unittest.TestCase):
             )
             self.assertGreater(DIRECT_READ_S, search_timeouts()[1])
             self.assertGreater(DIRECT_BUDGET_S, SEARCH_BUDGET_S)
+            self.assertEqual(STRUCTURED_BUDGET, 7.0)
+            self.assertGreaterEqual(DIRECT_READ_S, STRUCTURED_BUDGET)
+            self.assertGreater(DIRECT_BUDGET_S, DIRECT_READ_S)
             self.assertEqual(search_timeouts()[1], 3.0)
         finally:
             search._resolve = previous
@@ -337,7 +375,7 @@ class DirectAnswers(unittest.TestCase):
         rows = (
             (
                 "What is the capital of Australia?",
-                "Its capital is Canberra. (Wikipedia)",
+                "The capital of Australia is Canberra. (Wikidata)",
             ),
             ("Fremont weather", _WEATHER),
         )
@@ -348,9 +386,10 @@ class DirectAnswers(unittest.TestCase):
                     self.assertEqual(found["answer"], expected)
                     if "capital" in prompt:
                         self.assertNotIn("Sydney", found["answer"])
+                        self.assertNotIn("Territory", found["answer"])
                         self.assertEqual(
                             found["sources"][0]["url"],
-                            "https://en.wikipedia.org/wiki/Australia",
+                            "https://www.wikidata.org/wiki/Q3114",
                         )
                         self.assertEqual(fact_subject("What is 2+2?"), "")
             search._web_put(
@@ -381,3 +420,205 @@ class DirectAnswers(unittest.TestCase):
             self.assertEqual(extract, "Its capital is Canberra.")
         finally:
             search._resolve = previous
+
+    def test_capital_table_and_weather_keep(self):
+        rows = (
+            (
+                "Australia",
+                "Q408",
+                "country in Oceania",
+                "Q3114",
+                "Canberra",
+                "Q3235",
+                "Australian Capital Territory",
+            ),
+            ("France", "Q142", "country in Western Europe", "Q90", "Paris", "", ""),
+            (
+                "California",
+                "Q99",
+                "state of the United States",
+                "Q18013",
+                "Sacramento",
+                "",
+                "",
+            ),
+        )
+        for place, qid, desc, city_id, city, decoy_id, decoy_label in rows:
+            with self.subTest(place=place):
+                found = []
+                if decoy_id:
+                    found.append(
+                        {
+                            "id": decoy_id,
+                            "label": decoy_label,
+                            "description": "territory of Australia",
+                        }
+                    )
+                found.append({"id": qid, "label": place, "description": desc})
+                payload = {"search": found}
+                self.assertEqual(pick_wikidata_id(payload, place), qid)
+                entity = {
+                    "entities": {
+                        qid: {
+                            "claims": {
+                                "P36": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {"value": {"id": city_id}}
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+                label = {"entities": {city_id: {"labels": {"en": {"value": city}}}}}
+                self.assertEqual(
+                    capital_from_wikidata(place, payload, entity, label),
+                    f"The capital of {place} is {city}. (Wikidata)",
+                )
+        self.assertEqual(capital_place("capital of Australia"), "Australia")
+        self.assertEqual(capital_place("capital of the United States"), "United States")
+        self.assertEqual(capital_place("president of France"), "")
+        self.assertEqual(
+            capital_from_summary(
+                "Australia",
+                "Sydney is its largest city. Its capital is Canberra.",
+            ),
+            "The capital of Australia is Canberra. (Wikipedia)",
+        )
+
+        seen = []
+
+        def wiki_only(request, timeout=None):
+            url = request.full_url
+            seen.append(url)
+            if "wikidata.org" in url:
+                return _Resp("no", status=404)
+            if "wikipedia.org/w/rest.php" in url:
+                self.assertIn("q=Australia", url)
+                self.assertNotIn("capital", url.lower())
+                return _Resp(
+                    json.dumps({"pages": [{"key": "Australia", "title": "Australia"}]})
+                )
+            if "wikipedia.org/api/rest_v1/page/summary/" in url:
+                return _Resp(
+                    json.dumps(
+                        {
+                            "title": "Australia",
+                            "extract": (
+                                "Sydney is its largest city. Its capital is Canberra."
+                            ),
+                            "content_urls": {
+                                "desktop": {
+                                    "page": "https://en.wikipedia.org/wiki/Australia"
+                                }
+                            },
+                        }
+                    )
+                )
+            raise AssertionError(url)
+
+        previous = search._resolve
+        search._resolve = lambda host: ["8.8.8.8"]
+        search._WEB_CACHE.clear()
+        try:
+            fallback = lookup_web("What is the capital of Australia?", opener=wiki_only)
+            self.assertEqual(
+                fallback["answer"],
+                "The capital of Australia is Canberra. (Wikipedia)",
+            )
+            self.assertEqual(
+                fallback["sources"][0]["url"],
+                "https://en.wikipedia.org/wiki/Australia",
+            )
+            self.assertTrue(any("wbsearchentities" in url for url in seen))
+
+            calls = []
+
+            def fetch(url, opener, timeout, cap, data=None):
+                calls.append(timeout)
+                self.assertGreater(timeout, search.SEARCH_TIMEOUT)
+                self.assertLessEqual(timeout, STRUCTURED_BUDGET + 0.05)
+                if "geocoding-api.open-meteo.com" in url:
+                    return json.dumps(_GEO).encode(), "application/json"
+                if "api.open-meteo.com" in url:
+                    return json.dumps(_FORECAST).encode(), "application/json"
+                raise AssertionError(url)
+
+            real = search._fetch
+            search._fetch = fetch
+            try:
+                cold = lookup_web("Fremont weather")
+                self.assertEqual(cold["answer"], _WEATHER)
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(
+                    search._WEB_CACHE["Fremont weather"][1], search.WEATHER_TTL
+                )
+                warm = lookup_web("Fremont weather")
+                self.assertEqual(warm["answer"], _WEATHER)
+                self.assertEqual(len(calls), 2)
+
+                def boom(*args, **kwargs):
+                    raise TimeoutError("tls")
+
+                search._fetch = boom
+                miss = lookup_web("Oakland weather")
+            finally:
+                search._fetch = real
+            self.assertEqual(miss["answer"], FORECAST_MISS)
+            self.assertLessEqual(
+                search._WEB_CACHE["Oakland weather"][1], search._WEB_FAIL_TTL
+            )
+
+            class _Hold:
+                made = 0
+
+            class _Sock:
+                def settimeout(self, timeout):
+                    self.timeout = timeout
+
+            class _FakeConn:
+                def __init__(self, host, timeout=None, *, pin, context=None):
+                    _Hold.made += 1
+                    self.timeout = timeout
+                    self.sock = None
+
+                def request(self, method, path, headers=None):
+                    if self.sock is None:
+                        self.sock = _Sock()
+
+                def getresponse(self):
+                    return _FakeResp()
+
+                def close(self):
+                    self.sock = None
+
+            class _FakeResp:
+                status = 200
+
+                def read(self, n=-1):
+                    return b"{}"
+
+                def getheader(self, name, default=""):
+                    if name == "Content-Type":
+                        return "application/json"
+                    return default
+
+            saved = search._PinnedHTTPSConnection
+            search._PinnedHTTPSConnection = _FakeConn
+            search._SESSIONS.clear()
+            try:
+                search._session_get(
+                    "https://api.open-meteo.com/v1/forecast?a=1", 7, 100
+                )
+                search._session_get(
+                    "https://api.open-meteo.com/v1/forecast?a=2", 7, 100
+                )
+                self.assertEqual(_Hold.made, 1)
+            finally:
+                search._PinnedHTTPSConnection = saved
+                search._SESSIONS.clear()
+        finally:
+            search._resolve = previous
+            search._WEB_CACHE.clear()

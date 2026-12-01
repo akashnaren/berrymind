@@ -23,10 +23,11 @@ IDENTITY = (
 QUOTE_MISS = "I couldn't get a live quote right now."
 FORECAST_MISS = "I couldn't get the forecast right now."
 WIKI_MISS = "I couldn't look that up on Wikipedia right now."
-# One fetch is capped at 3s and the health host stops at 4s. The mesh read
-# and the chat join sit just above that so a cold forecast can return.
-DIRECT_READ_S = 5.0
-DIRECT_BUDGET_S = 5.5
+# News stays on a 3s fetch and a 4s lookup. Weather and quotes get 7s on the
+# node that runs them. The mesh read and the chat join sit just above that.
+STRUCTURED_BUDGET = 7.0
+DIRECT_READ_S = 8.0
+DIRECT_BUDGET_S = 8.5
 
 _WHO = re.compile(r"^(?:who|what) are you(?: anyway)?[?!.]*$", re.I)
 _WEATHER = re.compile(r"\b(?:weather|forecast)\b", re.I)
@@ -465,6 +466,138 @@ def _words(text: str) -> list[str]:
         for word in re.findall(r"[a-z0-9]+", (text or "").lower())
         if word not in _STOP and len(word) > 2
     ]
+
+
+def capital_place(subject: str) -> str:
+    """The place in 'capital of X'. Empty for any other fact."""
+    text = " ".join((subject or "").split())
+    match = re.match(r"(?i)capital\s+of\s+(?:the\s+)?(.+)$", text)
+    if not match:
+        return ""
+    return match.group(1).strip(" ?!.\"'")
+
+
+def render_capital(place: str, capital: str, source: str) -> str:
+    name = " ".join((place or "").split())
+    city = " ".join((capital or "").split()).strip(" .")
+    if not name or not city:
+        return ""
+    return f"The capital of {name} is {city}. ({source})"
+
+
+def pick_wikidata_id(payload, place: str) -> str:
+    """Prefer the country or state whose label is the place, not a territory."""
+    rows = payload.get("search") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return ""
+    wanted = " ".join((place or "").lower().split())
+    exact = []
+    other = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        qid = str(row.get("id") or "")
+        label = str(row.get("label") or "")
+        if not qid or not label:
+            continue
+        if label.lower() == wanted:
+            exact.append(row)
+        else:
+            other.append(row)
+    pool = exact or other
+    for hint in ("country", "state of", "constituent country"):
+        for row in pool:
+            if hint in str(row.get("description") or "").lower():
+                return str(row["id"])
+    return str(pool[0]["id"]) if pool else ""
+
+
+def capital_qid(payload) -> str:
+    """Property P36 on a wbgetentities payload. Empty when it is missing."""
+    entities = payload.get("entities") if isinstance(payload, dict) else None
+    if not isinstance(entities, dict):
+        return ""
+    for entity in entities.values():
+        if not isinstance(entity, dict):
+            continue
+        claims = entity.get("claims") if isinstance(entity.get("claims"), dict) else {}
+        rows = claims.get("P36") if isinstance(claims.get("P36"), list) else []
+        for claim in rows:
+            if not isinstance(claim, dict):
+                continue
+            snak = (
+                claim.get("mainsnak") if isinstance(claim.get("mainsnak"), dict) else {}
+            )
+            value = (
+                snak.get("datavalue") if isinstance(snak.get("datavalue"), dict) else {}
+            )
+            data = value.get("value") if isinstance(value.get("value"), dict) else {}
+            qid = str(data.get("id") or "")
+            if qid:
+                return qid
+    return ""
+
+
+def entity_label(payload, qid: str = "") -> str:
+    entities = payload.get("entities") if isinstance(payload, dict) else None
+    if not isinstance(entities, dict):
+        return ""
+    entity = entities.get(qid) if qid else None
+    if not isinstance(entity, dict):
+        for item in entities.values():
+            if isinstance(item, dict):
+                entity = item
+                break
+    if not isinstance(entity, dict):
+        return ""
+    labels = entity.get("labels") if isinstance(entity.get("labels"), dict) else {}
+    english = labels.get("en") if isinstance(labels.get("en"), dict) else {}
+    return str(english.get("value") or "")
+
+
+def capital_from_wikidata(place: str, search, entity, label) -> str:
+    city_id = capital_qid(entity)
+    city = entity_label(label, city_id)
+    if not pick_wikidata_id(search, place) or not city:
+        return ""
+    return render_capital(place, city, "Wikidata")
+
+
+_CAP_IS = re.compile(
+    r"\bcapital(?:\s+city)?(?:\s+of\s+[A-Za-z][\w' -]{0,48})?\s+is\s+"
+    r"([A-Z][A-Za-z .'-]{1,48})"
+)
+_IS_CAP = re.compile(r"\b([A-Z][A-Za-z .'-]{1,48})\s+is\s+the\s+capital\b")
+
+
+def capital_name(sentence: str) -> str:
+    text = " ".join((sentence or "").split())
+    for pattern in (_CAP_IS, _IS_CAP):
+        match = pattern.search(text)
+        if not match:
+            continue
+        city = match.group(1).split(",")[0].split(" and ")[0].strip(" .")
+        if city:
+            return city
+    return ""
+
+
+def capital_from_summary(place: str, extract: str) -> str:
+    """The capital sentence on the place's own Wikipedia page."""
+    sentence = ""
+    for part in _SENTENCE.split(extract or ""):
+        text = " ".join(part.split())
+        if text and "capital" in text.lower():
+            sentence = text
+            break
+    city = capital_name(sentence)
+    if city:
+        return render_capital(place, city, "Wikipedia")
+    if not sentence:
+        return ""
+    if sentence[-1] not in ".!?":
+        sentence += "."
+    return sentence + " (Wikipedia)"
 
 
 def extract_fact(subject: str, extract: str) -> str:
