@@ -20,7 +20,7 @@ from pair.search.answer import (
 from pair.search.providers import keep_miss
 from pair.search.retrieve import lookup_web
 from pair.turn.route import ask
-from pair.turn.shape import page_notes, search_result_text, strip_echo
+from pair.turn.shape import EXTRACT_RULE, page_notes, search_result_text, strip_echo
 
 FLASH_SOURCE_CAP = 3
 PRO_SOURCE_CAP = 8
@@ -178,6 +178,7 @@ def _source_url(url: str) -> str:
 
 
 DRAFT_PREDICT = 80
+EXTRACT_PREDICT = 160
 DRAFT_WAIT_S = 20.0
 DRAFT_TEMPERATURE = 0.3
 DRAFT_RULE = (
@@ -206,9 +207,30 @@ class SearchRoutes:
         box["thread"] = threading.Thread(target=write, name="draft", daemon=True)
         box["thread"].start()
 
+    def _reread(self, note) -> str:
+        """One clearer pass when the first reply threw the notes away."""
+        turn = getattr(self, "_model_turn", None)
+        notes = (
+            str(note.get("prompt_note") or note.get("context") or "")
+            if isinstance(note, dict)
+            else ""
+        )
+        if not turn or not notes:
+            return ""
+        peer, kind, model = turn
+        question = getattr(self, "_search_query", "") or ""
+        rows = [
+            {"role": "system", "content": f"{notes}\n{EXTRACT_RULE}"},
+            {"role": "user", "content": question},
+        ]
+        try:
+            return ask(peer, kind, model, rows, EXTRACT_PREDICT, 0.0)
+        except Exception:
+            return ""
+
     def _ground(self, reply: str, note) -> str:
         """The reply the sources support. Nothing they support is the draft."""
-        grounded = ground_reply(strip_echo(reply), note)
+        grounded = ground_reply(strip_echo(reply), note, self._reread)
         if grounded != NO_FACT and (
             split := conflict(getattr(self, "_search_query", ""), note)
         ):

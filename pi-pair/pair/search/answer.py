@@ -620,34 +620,65 @@ def items(answer: str) -> list[str]:
     return [name for name, _note in entries(answer)]
 
 
+def _bare_none(text: str) -> bool:
+    return (text or "").strip(" .").upper() == NO_ANSWER
+
+
+def _note_tokens(text: str) -> set[str]:
+    """Content words, folded so case and diacritics do not matter."""
+    plain = _plain(text)
+    return {
+        _stem(word)
+        for word in re.findall(r"[a-z0-9&]+", plain)
+        if word not in _STOP and word not in _ARTICLES and len(word) > 2
+    }
+
+
+def _in_notes(name: str, notes: str, hay: set[str]) -> bool:
+    """True when the name's words occur in the notes, in any order."""
+    tokens = _note_tokens(name)
+    if tokens:
+        return tokens <= hay
+    key = _plain(name)
+    return len(key) > 1 and key in _plain(notes)
+
+
 def noted_items(reply: str, notes: str, titles=()) -> str:
     """The distinct items of a list reply that the notes name, one per line,
     and that are not the title of a page. Fewer than two is a miss: a list from
-    the model's memory, or one item, does not answer a request for several."""
-    hay = _plain(notes)
+    the model's memory, or one item, does not answer a request for several.
+
+    A name counts when its words occur in the notes, in any order. The whole
+    phrase does not have to appear as one string.
+    """
+    hay = _note_tokens(notes)
     pages = [_plain(title) for title in titles]
     kept: dict[str, str] = {}
     for name in items(reply):
         key = _plain(name)
         titled = any(key == t or (len(key.split()) > 3 and key in t) for t in pages)
-        if key in hay and not titled:
+        if _in_notes(name, notes, hay) and not titled:
             kept.setdefault(key, name)
     if len(kept) < 2:
         return NO_FACT
     return "\n".join(f"- {name}" for name in kept.values())
 
 
-def ground_reply(reply: str, note) -> str:
+def ground_reply(reply: str, note, again=None) -> str:
     """Drop a reply that states a number or date the notes do not contain, then cite.
 
-    A list reply keeps only the items the notes name. A reply the notes cannot
-    support is a plain miss, not a page of source titles."""
+    A bare NONE is one more read of the notes, not an immediate miss. A list
+    reply keeps only the items the notes name. A reply the notes cannot
+    support is a plain miss, not a page of source titles.
+    """
     text = _strip_meta(reply)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return text
-    if text.strip(" .").upper() == NO_ANSWER:
-        return NO_FACT
     notes = str(note.get("prompt_note") or note.get("context") or "")
+    if _bare_none(text) and notes and again is not None:
+        text = _strip_meta(again(note) or "")
+    if _bare_none(text):
+        return NO_FACT
     if len(items(text)) >= 2:
         titles = [str(row.get("title") or "") for row in note.get("sources") or []]
         return cite_sources(noted_items(text, notes, titles), note)

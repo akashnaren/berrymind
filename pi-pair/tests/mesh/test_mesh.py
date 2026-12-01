@@ -34,7 +34,9 @@ from pair.mesh.offload import (
     lookup_for_brain,
     lookup_remote,
     mesh_config,
+    remote_read_timeout,
     search_timeouts,
+    search_wait,
 )
 from pair.routes import reply as reply_routes
 from pair.routes import search as search_routes
@@ -312,6 +314,48 @@ class SearchRouting(unittest.TestCase):
         self.assertLess(elapsed, 1.0)
         self.assertEqual(found["via"], "local")
         self.assertEqual(local, ["bench height"])
+
+    def test_a_remote_timeout_still_leaves_the_local_fallback(self):
+        """The join outlives a full remote read, so the local lookup still runs."""
+        self._peer(9)
+        clock = {"now": 5000.0}
+
+        def mono():
+            return clock["now"]
+
+        def post(url, payload, connect_s, read_s):
+            clock["now"] += read_s
+            raise TimeoutError("read")
+
+        rows = (
+            ("height of mount logan", "full", "local"),
+            ("who invented the seismograph", "full", "local"),
+            ("Lisbon forecast tomorrow", "full", "local"),
+            ("depth of lake titicaca", "tight", "budget"),
+        )
+        with (
+            mock.patch("pair.mesh.offload.time.monotonic", mono),
+            mock.patch("pair.mesh.offload._http_post", post),
+        ):
+            for query, room, via in rows:
+                clock["now"] = 5000.0
+                local = []
+
+                def fake(query, local=local):
+                    local.append(query)
+                    return {"status": "ok", "sources": [], "context": "local page"}
+
+                read_s = remote_read_timeout(query)
+                wait = search_wait(query)
+                span = 0.2 if room == "tight" else wait
+                found = lookup_for_brain(
+                    query, local=fake, deadline=clock["now"] + span
+                )
+                with self.subTest(query=query):
+                    self.assertLessEqual(wait, 12.0)
+                    self.assertGreaterEqual(wait - read_s, 1.5)
+                    self.assertEqual(found["via"], via)
+                    self.assertEqual(local, [] if via == "budget" else [query])
 
     def test_remote_timeout_skips_local_when_the_budget_is_gone(self):
         self._peer(1)
