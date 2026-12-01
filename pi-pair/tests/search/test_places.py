@@ -16,6 +16,8 @@ from pair.search.answer import (
     LOOKUP_MISS,
     capital_place,
     fact_subject,
+    fact_topic,
+    follow_query,
     quote_ask,
 )
 from pair.search.lookup import lookup_web
@@ -107,11 +109,16 @@ def opener(request, timeout=None):
         body = {
             "current": {"temperature_2m": 70, "weather_code": 0},
             "daily": {
-                "temperature_2m_max": [75],
-                "temperature_2m_min": [60],
-                "precipitation_probability_max": [0],
+                "temperature_2m_max": [75, 80],
+                "temperature_2m_min": [60, 61],
+                "precipitation_probability_max": [0, 40],
             },
         }
+    elif url.path.endswith("/rest.php/v1/search/page"):
+        title = query["q"][0].split()[-1].capitalize()
+        body = {"pages": [{"key": title, "title": title}]}
+    elif "/api/rest_v1/page/summary/" in url.path:
+        body = PAGES[url.path.rsplit("/", 1)[1]]
     elif url.path.endswith("/finance/search"):
         body = {"quotes": YAHOO.get(query["q"][0], [])}
     elif "/v8/finance/chart/" in url.path:
@@ -130,6 +137,16 @@ def opener(request, timeout=None):
 
 
 OPENED: list[tuple[str, str]] = []
+LONG = "Quibs are small. " + "They hum a lot, and that is all we know. " * 30
+PAGES = {
+    "Quibs": {"title": "Quib", "extract": LONG, "content_urls": {}},
+    "Mercury": {
+        "title": "Mercury",
+        "type": "disambiguation",
+        "extract": "Mercury may refer to:",
+    },
+    "Zebra": {"title": "Stripes", "extract": "A pattern of parallel bands."},
+}
 
 
 class Places(unittest.TestCase):
@@ -157,6 +174,13 @@ class Places(unittest.TestCase):
         found = lookup_web("weather in Brightport", opener=opener)
         self.assertEqual(found["sources"][0]["title"], "Brightport")
         self.assertEqual(OPENED, [("12.5", "-45.25")])
+        today = lookup_web("weather in Brightport today", opener=opener)["answer"]
+        tomorrow = lookup_web("weather in Brightport tomorrow", opener=opener)["answer"]
+        self.assertIn("Today: high 75°F, low 60°F, 0% chance", today)
+        self.assertEqual(
+            tomorrow,
+            "Brightport tomorrow: high 80°F, low 61°F, 40% chance of rain. (Open-Meteo)",
+        )
         lookup_web("weather in BP", opener=opener)
         self.assertEqual(OPENED[-1], ("12.5", "-45.25"))
 
@@ -171,6 +195,64 @@ class Places(unittest.TestCase):
             with self.subTest(prompt):
                 answer = lookup_web(prompt, opener=opener)["answer"]
                 self.assertTrue(answer.startswith(symbol + " is $10"), answer)
+
+    def test_general_facts_ground_on_the_wikipedia_lead_or_not_at_all(self):
+        found = lookup_web("fun fact about quibs", opener=opener)
+        self.assertEqual(found["status"], "ok")
+        self.assertNotIn("answer", found)
+        self.assertEqual(found["sources"][0]["source"], "Wikipedia")
+        self.assertLessEqual(len(found["context"]), search.TOPIC_CAP + 40)
+        self.assertTrue(found["context"].startswith("- Quib: Quibs are small. They"))
+        self.assertTrue(found["context"].endswith(". (Wikipedia)"))
+        for prompt in ("tell me about mercury", "what is a zebra"):
+            with self.subTest(prompt):
+                self.assertIsNone(search._direct(prompt, opener, 3, 1e12))
+
+    def test_fact_topic_separates_facts_from_everything_else(self):
+        for prompt, topic in (
+            ("fun fact about owls", "owls"),
+            ("How does a transistor work?", "transistor work"),
+            ("who invented the telephone", "invented telephone"),
+        ):
+            self.assertEqual(fact_topic(prompt), topic)
+        for prompt in (
+            "write a poem about owls",
+            "what is 12*4",
+            "what do you think of my plan",
+            "weather in Oakland today",
+            "what is the latest news",
+            "hello there",
+        ):
+            self.assertEqual(fact_topic(prompt), "", prompt)
+
+    def test_follow_ups_swap_the_slot_of_the_previous_question(self):
+        for prompt, before, rewritten in (
+            (
+                "and Zorland?",
+                "What is the capital of Vell?",
+                "What is the capital of Zorland",
+            ),
+            (
+                "what about Brightport",
+                "weather in Vell today",
+                "weather in Brightport today",
+            ),
+            (
+                "what about tomorrow",
+                "weather in Vell today",
+                "weather in Vell tomorrow",
+            ),
+            ("and Zorp?", "Quibcoin stock price", "Zorp stock price"),
+            (
+                "how about Zorland",
+                "who is the mayor of Vell",
+                "who is the mayor of Zorland",
+            ),
+            ("and then some", "fun fact about owls", ""),
+            ("Zorland", "What is the capital of Vell?", ""),
+        ):
+            with self.subTest(prompt):
+                self.assertEqual(follow_query(prompt, before), rewritten)
 
     def test_miss_text_names_no_source(self):
         def down(request, timeout=None):

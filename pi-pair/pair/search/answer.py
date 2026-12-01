@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 NEWS_PREDICT = 120
+FACT_PREDICT = 104
+NO_FACT = "I couldn't find reliable information on that. Try other wording?"
 NOTE_SNIPPET = 160
 IDENTITY = (
     "I'm BerryMind, a private assistant running on a small cluster of "
@@ -110,6 +112,75 @@ def fact_subject(query: str) -> str:
     if not subject or len(subject) > 60 or len(subject.split()) > 8:
         return ""
     return subject
+
+
+_WH = re.compile(
+    r"(?:what|who|when|where|which|why|how\s+(?:many|much|old|tall|long|far|big|does|do|did)"
+    r"|tell\s+me|explain|describe|define|(?:give\s+me\s+)?(?:a\s+|some\s+)?(?:fun\s+|interesting\s+)?facts?)\b",
+    re.I,
+)
+# Personal, creative, or file requests are not looked up.
+_TASK = re.compile(
+    r"\b(?:write|code|script|function|poem|story|translate|summari[sz]e|rewrite|"
+    r"chart|plot|graph|pdf|docx?|xlsx|csv|files?|calculate|draw|diagram|you|your|"
+    r"i|i'm|my|we|our|this|that|it|these|those)\b|\d\s*[-+*/x×^%]\s*\d",
+    re.I,
+)
+_TOPIC_FRAME = "fun interesting fact facts explain describe define tell"
+
+
+def fact_topic(question: str) -> str:
+    """The subject of a short factual question. Empty for anything else.
+
+    Weather, prices, news, and tool or creative requests have their own routes.
+    """
+    text = " ".join((question or "").split()).strip("?!.,;:\"'")
+    if not text or len(text.split()) > 14 or not _WH.match(text):
+        return ""
+    blocked = (_TASK, _WEATHER, _QUOTE_WORD, _NEWS_WORD)
+    if any(pattern.search(text) for pattern in blocked):
+        return ""
+    topic = _rest(text, _TOPIC_FRAME)
+    return topic if any(len(word) > 2 for word in topic.split()) else ""
+
+
+def lead_sentences(text: str, cap: int) -> str:
+    """Whole sentences from the start of `text` while they fit in `cap` characters."""
+    out = ""
+    for sentence in _SENTENCE.split(text or ""):
+        if out and len(out) + len(sentence) + 1 > cap:
+            break
+        out = f"{out} {sentence}".strip()
+    return out[:cap]
+
+
+_LEAD = re.compile(r"(?i)^(?:and|also|what about|how about|same for)\s+(.+?)[?!. ]*$")
+_TIME = re.compile(
+    r"(?i)\b(?:today|tonight|tomorrow|yesterday|this week(?:end)?|next week)\b"
+)
+_TAIL = re.compile(r"(?i)\b(?:of|in|for)\s+(?:the\s+)?([^?]+?)\s*[?!.]*$")
+
+
+def follow_query(prompt: str, prior: str) -> str:
+    """'and Germany?' after a capital question: the earlier question with the
+    slot it asked about swapped. Empty when this is not an elliptical follow-up.
+    """
+    match = _LEAD.match(" ".join((prompt or "").split()))
+    before = " ".join((prior or "").split()).strip(" ?!.")
+    if not match or not before or len(match.group(1).split()) > 4:
+        return ""
+    new = match.group(1)
+    if _TIME.fullmatch(new):
+        if _TIME.search(before):
+            return _TIME.sub(new, before, count=1)
+        return f"{before} {new}" if weather_place(before) is not None else ""
+    slots = (capital_place(before), weather_place(before), quote_ask(before))
+    slot = next((one for one in slots if one and one.lower() in before.lower()), "")
+    tail = _TAIL.search(before)
+    slot = slot or (tail.group(1) if tail else "")
+    if not slot:
+        return ""
+    return re.sub(re.escape(slot), lambda _m: new, before, count=1, flags=re.I)
 
 
 def needs_longer_lookup(query: str) -> bool:
@@ -240,7 +311,12 @@ def _money(value, hint: int) -> str:
         return ""
 
 
-def render_weather(place: dict, forecast: dict) -> str:
+def weather_day(query: str) -> int:
+    """1 for tomorrow, else today."""
+    return 1 if re.search(r"\btomorrow\b", query or "", re.I) else 0
+
+
+def render_weather(place: dict, forecast: dict, day: int = 0) -> str:
     """One sentence from an Open-Meteo forecast. Empty when the temp is missing."""
     current = forecast.get("current") if isinstance(forecast, dict) else None
     if not isinstance(current, dict):
@@ -256,9 +332,11 @@ def render_weather(place: dict, forecast: dict) -> str:
     highs = daily.get("temperature_2m_max") or []
     lows = daily.get("temperature_2m_min") or []
     rains = daily.get("precipitation_probability_max") or []
-    high = _whole(highs[0]) if highs else ""
-    low = _whole(lows[0]) if lows else ""
-    rain = _whole(rains[0]) if rains else ""
+    high = _whole(highs[day]) if len(highs) > day else ""
+    low = _whole(lows[day]) if len(lows) > day else ""
+    rain = _whole(rains[day]) if len(rains) > day else ""
+    if day and not (high or low or rain):
+        return ""
     sentence = f"{where}: {temp}°F and {words}."
     extra = []
     if high != "" and low != "":
@@ -266,7 +344,10 @@ def render_weather(place: dict, forecast: dict) -> str:
     if rain != "":
         extra.append(f"{rain}% chance of rain")
     if extra:
-        sentence += " Today: " + ", ".join(extra) + "."
+        detail = ", ".join(extra)
+        sentence = (
+            f"{where} tomorrow: {detail}." if day else f"{sentence} Today: {detail}."
+        )
     return sentence + " (Open-Meteo)"
 
 
@@ -633,11 +714,25 @@ def ground_reply(reply: str, note) -> str:
     return text
 
 
+def topic_note(note) -> bool:
+    """A Wikipedia lead from a general-fact lookup: notes for the model, no direct answer."""
+    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
+        return False
+    sources = note.get("sources") or []
+    return (
+        bool(sources)
+        and isinstance(sources[0], dict)
+        and (sources[0].get("source") == "Wikipedia")
+    )
+
+
 def news_token_cap(prompt: str, note, max_tokens) -> int:
     try:
         cap = int(max_tokens or NEWS_PREDICT)
     except (TypeError, ValueError):
         cap = NEWS_PREDICT
+    if topic_note(note):
+        return min(cap, FACT_PREDICT)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return cap
     if not _NEWS_WORD.search(prompt or ""):
@@ -646,9 +741,14 @@ def news_token_cap(prompt: str, note, max_tokens) -> int:
 
 
 def settle_search(prompt, note, max_tokens, grounded):
-    """Direct answer skips the model. A news note only shortens the decode."""
+    """Direct answer skips the model. A news note only shortens the decode.
+
+    A factual question the lookup could not ground says so, instead of a guess.
+    """
     if grounded:
         return grounded, max_tokens
     if isinstance(note, dict) and note.get("answer"):
         return str(note["answer"]), max_tokens
+    if isinstance(note, dict) and note.get("status") != "ok" and fact_topic(prompt):
+        return NO_FACT, max_tokens
     return None, news_token_cap(prompt, note, max_tokens)

@@ -58,7 +58,7 @@ class FlywheelRoutes:
         chip = str(row.get("chip") or "")
         peer = str(row.get("peer") or "")
         if not prompt and not answer:
-            last = last_completion(self._client_key())
+            last = last_completion(self._chat_key())
             prompt = str(last.get("prompt") or "")
             answer = str(last.get("answer") or "")
             chip = chip or str(last.get("chip") or "")

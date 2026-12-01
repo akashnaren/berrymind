@@ -26,7 +26,12 @@ from pair.model.think import decode_plan
 from pair.routes.memory import _memory_prompt
 from pair.routes.public_api import stamp
 from pair.routes.status import _claim_wait, listed_chat_models
-from pair.search.answer import identity_line, settle_search
+from pair.search.answer import (
+    follow_query,
+    identity_line,
+    settle_search,
+    topic_note,
+)
 from pair.turn.abilities import tail_hints
 from pair.turn.intent import CHAT, decide
 from pair.turn.moderate import moderate
@@ -36,6 +41,7 @@ from pair.turn.shape import (
     NO_RESULTS_RULE,
     SMALLTALK_PREDICT,
     explanation_limit,
+    grounded_messages,
     shape_messages,
     smalltalk_messages,
     structure_hint,
@@ -206,6 +212,8 @@ class ChatRoutes:
         """The prompt the model sees. Small talk gets only its own line."""
         if self._smalltalk:
             return smalltalk_messages(prompt)
+        if topic_note(search_note):
+            return grounded_messages(prompt, search_note.get("prompt_note") or "")
         return shape_messages(
             rows,
             prompt,
@@ -476,16 +484,15 @@ class ChatRoutes:
         if not getattr(self, "_keep_caller_max_tokens", False):
             max_tokens = explanation_limit(prompt, max_tokens, think_name)
         self._answer_cap = int(max_tokens or 0)
-        prior_turn = (
-            sum(
-                1
-                for message in messages
-                if isinstance(message, dict) and message.get("role") == "user"
-            )
-            > 1
-        )
-        decision = decide(prompt, forced=force_search, prior=prior_turn)
-        do_search = self._arm_search(decision, prompt, force_search, mesh)
+        asked = [
+            message_text(message.get("content"))
+            for message in messages
+            if isinstance(message, dict) and message.get("role", "user") == "user"
+        ]
+        prior_turn = len(asked) > 1
+        ask = (follow_query(prompt, asked[-2]) if prior_turn else "") or prompt
+        decision = decide(ask, forced=force_search, prior=prior_turn)
+        do_search = self._arm_search(decision, ask, force_search, mesh)
         temperature = _cap_temperature(temperature, do_search)
         who = identity_line(prompt)
         if who:

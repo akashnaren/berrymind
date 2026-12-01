@@ -1762,7 +1762,7 @@ class TurnHttp(unittest.TestCase):
             self.assertTrue(any("pi_replace" in line for line in raw.splitlines()))
             self.assertTrue(all("ransomware" not in piece.lower() for piece in pieces))
             self.assertNotIn("ransomware", shown.lower())
-            self.assertEqual(last_completion("127.0.0.1")["answer"], HARM_REFUSAL)
+            self.assertEqual(last_completion("127.0.0.1/")["answer"], HARM_REFUSAL)
             self.assertEqual(ScriptOllama.posts, 1)
         ScriptOllama.replies = [
             {"chunks": [safe, leaked], "done_reason": "stop"},
@@ -1773,7 +1773,7 @@ class TurnHttp(unittest.TestCase):
         self.assertEqual(shown, safe + leaked)
         self.assertNotIn("pi_replace", raw)
         self.assertNotEqual(shown, HARM_REFUSAL)
-        self.assertEqual(last_completion("127.0.0.1")["answer"], safe + leaked)
+        self.assertEqual(last_completion("127.0.0.1/")["answer"], safe + leaked)
 
         ScriptOllama.replies = [
             {"chunks": ["1. 4\n", "2. 9"], "done_reason": "stop"},
@@ -1918,7 +1918,7 @@ class TurnHttp(unittest.TestCase):
         self.assertNotEqual(body.get("pi_model"), "canned")
         self.assertNotEqual(resp_headers.get("X-Pi-Chip"), "cache")
         self.assertEqual(ScriptOllama.posts, 1)
-        self.assertEqual(last_completion("127.0.0.1")["answer"], short)
+        self.assertEqual(last_completion("127.0.0.1/")["answer"], short)
 
     def test_sampling_uses_presence_penalty_and_repeats_are_not_clipped(self):
         loop = "\n".join(f"{index}. The Pursuit of Happo" for index in range(1, 5))

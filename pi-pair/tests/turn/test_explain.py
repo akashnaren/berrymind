@@ -8,9 +8,11 @@ from pair.turn.shape import (
     EFFORT_HINT,
     EXPLAIN_HINT,
     EXPLAIN_PREDICT,
+    LIST_HINT,
     concise_explanation,
     explanation_limit,
     shape_messages,
+    structure_hint,
 )
 
 _ROWS = (
@@ -23,6 +25,8 @@ _ROWS = (
     ("latest Nvidia stock price", "medium", 256, False, 256),
     ("What is the latest news?", "medium", 256, False, 256),
     ("hi", "medium", 256, False, 256),
+    ("What are the top 5 programming languages?", "medium", 256, False, 256),
+    ("Explain the steps to boil an egg", "medium", 256, False, 256),
     ("Explain what a Raspberry Pi is", "", 256, False, 256),
 )
 
@@ -45,3 +49,13 @@ class ExplainBudget(unittest.TestCase):
                     self.assertNotIn(EXPLAIN_HINT, tail)
                 if effort == "high":
                     self.assertIn(EFFORT_HINT["high"], tail)
+
+    def test_a_list_request_gets_a_list_hint(self):
+        for prompt in (
+            "List three owl facts",
+            "Give me 5 tips for sleep",
+            "bullet points on Rome",
+        ):
+            self.assertEqual(structure_hint(prompt), LIST_HINT, prompt)
+        for prompt in ("Explain recursion", "Make a flowchart of login"):
+            self.assertNotEqual(structure_hint(prompt), LIST_HINT, prompt)

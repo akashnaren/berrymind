@@ -41,6 +41,8 @@ from pair.search.answer import (
     entity_label,
     extract_fact,
     fact_subject,
+    fact_topic,
+    lead_sentences,
     needs_longer_lookup,
     news_answer,
     news_query,
@@ -55,6 +57,7 @@ from pair.search.answer import (
     render_capital,
     render_quote,
     render_weather,
+    weather_day,
     weather_place,
 )
 from pair.search.html_text import (
@@ -88,6 +91,7 @@ TITLE_CAP = 120
 SNIPPET_CAP = 240
 PAGE_READ_CAP = 32000
 SITELINK_CAP = 400000
+TOPIC_CAP = 520
 MAX_REDIRECTS = 2
 # CGNAT, including Tailscale. Python 3.12 does not mark this range private.
 _CGNAT = ip_network("100.64.0.0/10")
@@ -236,7 +240,7 @@ def _cache_key(text: str) -> str:
         kind = "weather"
     elif quote_ask(text) is not None:
         kind = "quote"
-    elif fact_subject(text):
+    elif fact_subject(text) or fact_topic(text):
         kind = "fact"
     else:
         kind = "news" if news_query(text) else "web"
@@ -816,7 +820,7 @@ def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
         return _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
 
 
-def _weather(place: str, opener, deadline: float) -> dict:
+def _weather(place: str, opener, deadline: float, day: int = 0) -> dict:
     """Open-Meteo forecast. A miss is a sentence, never a model guess."""
     try:
         geo_url = GEO_URL + "?" + urlencode({"name": place, "count": "5"})
@@ -840,13 +844,15 @@ def _weather(place: str, opener, deadline: float) -> dict:
                     "temperature_unit": "fahrenheit",
                     "wind_speed_unit": "mph",
                     "timezone": "auto",
-                    "forecast_days": "1",
+                    "forecast_days": str(day + 1),
                 }
             )
         )
         body, _ctype = _fetch_retry(forecast_url, opener, deadline)
         forecast = json.loads(body.decode("utf-8", "replace") or "{}")
-        text = render_weather(picked, forecast if isinstance(forecast, dict) else {})
+        text = render_weather(
+            picked, forecast if isinstance(forecast, dict) else {}, day
+        )
         if not text:
             raise ValueError("empty forecast")
     except Exception:
@@ -981,6 +987,37 @@ def _wiki_fact(subject: str, opener, deadline: float) -> dict | None:
     }
 
 
+def _wiki_topic(topic: str, opener, deadline: float) -> dict | None:
+    """The opening sentences of the Wikipedia page for a topic, to ground a reply.
+
+    No page, a disambiguation page, or a page that never mentions the topic is
+    a miss, so the model is not handed an article about something else.
+    """
+    url = WIKI_URL + "?" + urlencode({"q": topic, "limit": "1"})
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    pages = json.loads(_decode(body) or "{}").get("pages")
+    key = str((pages[0] if pages else {}).get("key") or "").strip().replace(" ", "_")
+    if not key:
+        return None
+    summary_url = WIKI_SUMMARY + quote(key, safe="()_-:'.")
+    body, _ctype = _fetch(summary_url, opener, _time_left(deadline), PAGE_READ_CAP)
+    page = json.loads(_decode(body) or "{}")
+    title = str(page.get("title") or key).strip()
+    extract = " ".join(str(page.get("extract") or "").split())
+    seen = (title + " " + extract).casefold()
+    named = any(w[:4].casefold() in seen for w in topic.split() if len(w) > 3)
+    if page.get("type") == "disambiguation" or not extract or not named:
+        return None
+    text = f"- {title}: {lead_sentences(extract, TOPIC_CAP)} (Wikipedia)"
+    link = ((page.get("content_urls") or {}).get("desktop") or {}).get("page")
+    link = link or "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
+    return {
+        "status": "ok",
+        "sources": [{"title": title[:TITLE_CAP], "url": link, "source": "Wikipedia"}],
+        "context": text,
+    }
+
+
 def _wikidata(params: dict, opener, deadline: float, cap: int = PAGE_READ_CAP) -> dict:
     url = WIKIDATA_URL + "?" + urlencode(params)
     body, _ctype = _fetch(url, opener, _time_left(deadline), cap)
@@ -1098,7 +1135,7 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
 def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
     place = weather_place(query)
     if place is not None:
-        return _weather(place, opener, deadline)
+        return _weather(place, opener, deadline, weather_day(query))
     ask = quote_ask(query)
     symbol = _symbol(ask, opener, deadline) if ask else ""
     if symbol is None or symbol:
@@ -1132,6 +1169,12 @@ def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
         if found is not None:
             return found
         return {"status": "failed", "sources": [], "context": "", "answer": LOOKUP_MISS}
+    topic = fact_topic(query)
+    if topic:
+        try:
+            return _wiki_topic(topic, opener, deadline)
+        except Exception:
+            return None
     return None
 
 

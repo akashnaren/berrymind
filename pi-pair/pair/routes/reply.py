@@ -111,7 +111,7 @@ class ReplyRoutes:
         self, prompt: str, want_stream: bool, started: float, answer: str
     ) -> None:
         """Fixed refusal from the moderation hook. No model, search, or list hint."""
-        remember_completion(prompt, answer, "policy", "policy", self._client_key())
+        remember_completion(prompt, answer, "policy", "policy", self._chat_key())
         elapsed = int((time.time() - started) * 1000)
         if not want_stream:
             resp = {
@@ -703,7 +703,7 @@ class ReplyRoutes:
                         prompt, answer, chip=chip, peer=peer["name"], train=True
                     )
                     remember_completion(
-                        prompt, answer, chip, peer["name"], self._client_key()
+                        prompt, answer, chip, peer["name"], self._chat_key()
                     )
                 return
             if policy:
@@ -728,7 +728,7 @@ class ReplyRoutes:
                 ):
                     chip = "brain: pi4" if peer["name"] == "pi4" else peer["name"]
                     remember_completion(
-                        prompt, answer, chip, peer["name"], self._client_key()
+                        prompt, answer, chip, peer["name"], self._chat_key()
                     )
                     return
             else:
@@ -827,7 +827,7 @@ class ReplyRoutes:
                 note_exchange(
                     prompt, answer, chip=chip, peer=peer["name"], train=trainable
                 )
-            remember_completion(prompt, answer, chip, peer["name"], self._client_key())
+            remember_completion(prompt, answer, chip, peer["name"], self._chat_key())
             remembered = getattr(self, "_memory_rows", None)
             self._touch_memory(messages if remembered is None else remembered)
             apply_tier(self, final)
@@ -881,7 +881,7 @@ class ReplyRoutes:
         if not safe_write(self, f"data: {json.dumps(chunk)}\n\n".encode(), flush=True):
             return
         note_exchange(prompt, answer, chip=chip, peer=peer["name"], train=True)
-        remember_completion(prompt, answer, chip, peer["name"], self._client_key())
+        remember_completion(prompt, answer, chip, peer["name"], self._chat_key())
         elapsed = int((time.time() - started) * 1000)
         final = {
             "id": "pi-pair",
@@ -949,7 +949,7 @@ class ReplyRoutes:
         chip = "brain: pi4" if peer["name"] == "pi4" else peer["name"]
         if train:
             note_exchange(prompt, content, chip=chip, peer=peer["name"], train=True)
-        remember_completion(prompt, content, chip, peer["name"], self._client_key())
+        remember_completion(prompt, content, chip, peer["name"], self._chat_key())
         self._touch_memory(messages if memory_turns is None else memory_turns)
         release_decode_slot(slot)
         elapsed = int((time.time() - started) * 1000)
