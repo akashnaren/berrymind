@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from pair.core import runtime
 from pair.core.config import ROOT
 from pair.flywheel.miss_queue import node_role
-from pair.search.answer import DIRECT_READ_S
+from pair.search.answer import DIRECT_BUDGET_S, DIRECT_READ_S
 from pair.search.lookup import TOTAL_BUDGET
 from pair.search.providers import budget, miss
 from pair.search.retrieve import lookup_web
@@ -26,11 +26,12 @@ _DEFAULTS = {
     "dataset_and_train": ["pi3"],
     "public_labels": ["pi3"],
     "remote_search_connect_timeout_s": 0.6,
-    "remote_search_read_timeout_s": 3,
+    "remote_search_read_timeout_s": 4.5,
     "hf_dataset": DEFAULT_DATASET,
 }
 _CONNECT_CAP = 2.0
 _READ_CAP = 12.0
+_SLACK = 0.5
 
 
 def mesh_config() -> dict:
@@ -64,12 +65,12 @@ def search_timeouts() -> tuple[float, float]:
     """Connect stays short so a dead pi2 cannot stall pi4. Read covers one lookup."""
     cfg = mesh_config()
     connect_default = float(cfg.get("remote_search_connect_timeout_s") or 0.6)
-    read_default = float(cfg.get("remote_search_read_timeout_s") or 3)
+    read_default = float(cfg.get("remote_search_read_timeout_s") or 4.5)
     connect = _env_float("PI_PAIR_REMOTE_SEARCH_CONNECT_TIMEOUT", connect_default)
     read = _env_float("PI_PAIR_REMOTE_SEARCH_TIMEOUT", read_default)
     return (
         _clamp(connect, _CONNECT_CAP, 0.6),
-        _clamp(read, _READ_CAP, 3.0),
+        _clamp(read, _READ_CAP, 4.5),
     )
 
 
@@ -142,6 +143,32 @@ def _http_post(
         conn.close()
 
 
+def remote_read_timeout(query: str, sources=()) -> float:
+    """Socket read for one lookup: its own budget plus slack, never above the cap.
+
+    A lookup longer than the normal budget keeps the long read. The configured
+    timeout can only raise this.
+    """
+    configured = search_timeouts()[1]
+    span = budget(query, sources)
+    needed = span + _SLACK
+    if span > TOTAL_BUDGET:
+        needed = max(needed, DIRECT_READ_S)
+    return min(_READ_CAP, max(configured, needed))
+
+
+def search_wait(query: str, sources=()) -> float:
+    """How long the brain waits for a remote lookup. It outlives the socket read."""
+    read_s = remote_read_timeout(query, sources)
+    base = DIRECT_BUDGET_S if budget(query, sources) > TOTAL_BUDGET else TOTAL_BUDGET
+    return max(base, read_s + _SLACK)
+
+
+def _remote_fail(kind: str, started: float) -> None:
+    elapsed = int((time.perf_counter() - started) * 1000)
+    print(f"remote search failed: {kind} {elapsed}ms", flush=True)
+
+
 def lookup_remote(query: str, sources=()) -> dict | None:
     """POST /v1/search on pi2. None means pi4 should look locally."""
     peer = search_peer()
@@ -156,16 +183,18 @@ def lookup_remote(query: str, sources=()) -> dict | None:
     except (TypeError, ValueError):
         return None
     url = f"http://{peer['host']}:{port}/v1/search"
-    connect_s, read_s = search_timeouts()
-    if budget(text, sources) > TOTAL_BUDGET:
-        read_s = max(read_s, DIRECT_READ_S)
+    connect_s = search_timeouts()[0]
+    read_s = remote_read_timeout(text, sources)
+    started = time.perf_counter()
     try:
         status, raw = _http_post(
             url, {"q": text, "sources": list(sources)}, connect_s, read_s
         )
-    except Exception:
+    except Exception as exc:
+        _remote_fail(type(exc).__name__, started)
         return None
     if status != 200:
+        _remote_fail("HTTPError", started)
         return None
     return _valid_search(raw)
 

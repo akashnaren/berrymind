@@ -21,6 +21,21 @@ _WORDS = (
     ("summarize", "world"),
     ("", "world"),
 )
+# model rewrite, line, previous user turn, question
+_OVERLAP = (
+    (
+        "how many legs does a spider have",
+        "and this weekend?",
+        "weather in Oslo",
+        "weather in Oslo and this weekend?",
+    ),
+    (
+        "what is the weather in Oslo this weekend",
+        "and this weekend?",
+        "weather in Oslo",
+        "what is the weather in Oslo this weekend",
+    ),
+)
 # model rewrite, line, question
 _REWRITES = (
     ("What is the capital of Korea?", "and Korea?", "What is the capital of Korea?"),
@@ -43,6 +58,10 @@ class RouteWords(unittest.TestCase):
     def test_a_rewrite_is_kept_only_when_it_is_one_short_question(self):
         for reply, line, want in _REWRITES:
             self.assertEqual(standalone(reply, line), want, reply)
+
+    def test_a_rewrite_needs_a_content_word_from_the_turn(self):
+        for reply, line, before, want in _OVERLAP:
+            self.assertEqual(standalone(reply, line, before), want, reply)
 
     def test_a_failed_call_is_a_search(self):
         with mock.patch.object(route_module, "ask", side_effect=OSError("down")):
