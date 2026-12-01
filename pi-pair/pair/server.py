@@ -31,6 +31,7 @@ from pair.routes.search import SearchRoutes
 from pair.routes.static import _TYPES, StaticRoutes, index_body, static_file
 from pair.routes.status import StatusRoutes, health_document, public_health
 from pair.routes.tools import ToolRoutes
+from pair.search.lookup import start_search_warm
 
 _base.apply_tier = _chat.apply_tier
 _base.mode_fields = _status.mode_fields
@@ -225,4 +226,5 @@ def main() -> None:
     # The watchdog joins this warm thread before its first check. Accept does not.
     start_model_warm()
     start_pro_warm()
+    start_search_warm()
     _serve_all(servers)

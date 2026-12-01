@@ -102,11 +102,16 @@ def news_query(text: str) -> bool:
     return _NEWS_WORD.search(text or "") is not None
 
 
+_BARE_CAPITAL = re.compile(r"(?i)^(?:the\s+)?capital\s+of\s+\S")
+
+
 def fact_subject(query: str) -> str:
     """The 'X of Y' in a short what/who question. Empty for everything else."""
     text = " ".join((query or "").split()).strip("?!.,;:\"'")
     if not text or len(text) > 80 or news_query(text):
         return ""
+    if _BARE_CAPITAL.match(text) and len(text.split()) <= 8:
+        return text
     match = _FACT_OF.match(text)
     if not match:
         return ""
@@ -512,29 +517,48 @@ def pick_wikidata_id(payload, place: str) -> str:
     return str(pool[0]["id"]) if pool else ""
 
 
-def capital_qid(payload) -> str:
-    """Property P36 on a wbgetentities payload. Empty when it is missing."""
-    entities = payload.get("entities") if isinstance(payload, dict) else None
-    if not isinstance(entities, dict):
+def _snak_id(claim: dict) -> str:
+    snak = claim.get("mainsnak") if isinstance(claim.get("mainsnak"), dict) else {}
+    value = snak.get("datavalue") if isinstance(snak.get("datavalue"), dict) else {}
+    data = value.get("value") if isinstance(value.get("value"), dict) else {}
+    return str(data.get("id") or "")
+
+
+def _p36(claims) -> str:
+    """Preferred P36, else the first normal one. Deprecated ranks are skipped."""
+    rows = claims.get("P36") if isinstance(claims, dict) else None
+    if not isinstance(rows, list):
         return ""
+    normal = ""
+    for claim in rows:
+        if not isinstance(claim, dict):
+            continue
+        qid = _snak_id(claim)
+        if not qid or claim.get("rank") == "deprecated":
+            continue
+        if claim.get("rank") == "preferred":
+            return qid
+        if not normal:
+            normal = qid
+    return normal
+
+
+def capital_qid(payload) -> str:
+    """P36 from a wbgetclaims body, or from a wbgetentities body."""
+    if not isinstance(payload, dict):
+        return ""
+    found = _p36(payload.get("claims"))
+    if found:
+        return found
+    entities = (
+        payload.get("entities") if isinstance(payload.get("entities"), dict) else {}
+    )
     for entity in entities.values():
         if not isinstance(entity, dict):
             continue
-        claims = entity.get("claims") if isinstance(entity.get("claims"), dict) else {}
-        rows = claims.get("P36") if isinstance(claims.get("P36"), list) else []
-        for claim in rows:
-            if not isinstance(claim, dict):
-                continue
-            snak = (
-                claim.get("mainsnak") if isinstance(claim.get("mainsnak"), dict) else {}
-            )
-            value = (
-                snak.get("datavalue") if isinstance(snak.get("datavalue"), dict) else {}
-            )
-            data = value.get("value") if isinstance(value.get("value"), dict) else {}
-            qid = str(data.get("id") or "")
-            if qid:
-                return qid
+        found = _p36(entity.get("claims"))
+        if found:
+            return found
     return ""
 
 
@@ -561,43 +585,6 @@ def capital_from_wikidata(place: str, search, entity, label) -> str:
     if not pick_wikidata_id(search, place) or not city:
         return ""
     return render_capital(place, city, "Wikidata")
-
-
-_CAP_IS = re.compile(
-    r"\bcapital(?:\s+city)?(?:\s+of\s+[A-Za-z][\w' -]{0,48})?\s+is\s+"
-    r"([A-Z][A-Za-z .'-]{1,48})"
-)
-_IS_CAP = re.compile(r"\b([A-Z][A-Za-z .'-]{1,48})\s+is\s+the\s+capital\b")
-
-
-def capital_name(sentence: str) -> str:
-    text = " ".join((sentence or "").split())
-    for pattern in (_CAP_IS, _IS_CAP):
-        match = pattern.search(text)
-        if not match:
-            continue
-        city = match.group(1).split(",")[0].split(" and ")[0].strip(" .")
-        if city:
-            return city
-    return ""
-
-
-def capital_from_summary(place: str, extract: str) -> str:
-    """The capital sentence on the place's own Wikipedia page."""
-    sentence = ""
-    for part in _SENTENCE.split(extract or ""):
-        text = " ".join(part.split())
-        if text and "capital" in text.lower():
-            sentence = text
-            break
-    city = capital_name(sentence)
-    if city:
-        return render_capital(place, city, "Wikipedia")
-    if not sentence:
-        return ""
-    if sentence[-1] not in ".!?":
-        sentence += "."
-    return sentence + " (Wikipedia)"
 
 
 def extract_fact(subject: str, extract: str) -> str:

@@ -34,7 +34,7 @@ from pair.search.answer import (
     FORECAST_MISS,
     STRUCTURED_BUDGET,
     WIKI_MISS,
-    capital_from_summary,
+    capital_from_wikidata,
     capital_place,
     capital_qid,
     entity_label,
@@ -50,7 +50,6 @@ from pair.search.answer import (
     quote_from_yahoo,
     quote_miss,
     quote_symbols,
-    render_capital,
     render_quote,
     render_weather,
     weather_place,
@@ -478,6 +477,22 @@ def _session_conn(key: tuple, host: str, timeout: float, pin: str):
     return conn, reused
 
 
+def _session_read(conn, path: str, headers: dict, timeout: float, cap: int):
+    """One GET on an open connection. The caller decides whether to reuse it."""
+    conn.timeout = timeout
+    sock = getattr(conn, "sock", None)
+    if sock is not None:
+        sock.settimeout(timeout)
+    conn.request("GET", path, headers=headers)
+    response = conn.getresponse()
+    status = response.status
+    loc = response.getheader("Location") or ""
+    raw = response.read(cap + 1)
+    ctype = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
+    close = (response.getheader("Connection") or "").lower() == "close"
+    return status, loc, raw, ctype, close
+
+
 def _session_once(url: str, timeout: float, cap: int):
     """One GET on a pinned keep-alive socket. ('redirect', url) or ('body', bytes, type)."""
     parsed = urlparse(url)
@@ -503,16 +518,9 @@ def _session_once(url: str, timeout: float, cap: int):
         with _SESSION_GUARD:
             conn, reused = _session_conn(key, host, timeout, pin)
         try:
-            conn.timeout = timeout
-            if getattr(conn, "sock", None) is not None:
-                conn.sock.settimeout(timeout)
-            conn.request("GET", path, headers=headers)
-            response = conn.getresponse()
-            status = response.status
-            loc = response.getheader("Location") or ""
-            raw = response.read(cap + 1)
-            ctype = (response.getheader("Content-Type") or "").split(";")[0]
-            close = (response.getheader("Connection") or "").lower() == "close"
+            status, loc, raw, ctype, close = _session_read(
+                conn, path, headers, timeout, cap
+            )
         except (TimeoutError, socket.timeout):
             with _SESSION_GUARD:
                 _session_drop(key, conn)
@@ -524,14 +532,9 @@ def _session_once(url: str, timeout: float, cap: int):
                 raise
             with _SESSION_GUARD:
                 conn, _reused = _session_conn(key, host, timeout, pin)
-            conn.timeout = timeout
-            conn.request("GET", path, headers=headers)
-            response = conn.getresponse()
-            status = response.status
-            loc = response.getheader("Location") or ""
-            raw = response.read(cap + 1)
-            ctype = (response.getheader("Content-Type") or "").split(";")[0]
-            close = (response.getheader("Connection") or "").lower() == "close"
+            status, loc, raw, ctype, close = _session_read(
+                conn, path, headers, timeout, cap
+            )
         if status in (301, 302, 303, 307, 308):
             if close:
                 with _SESSION_GUARD:
@@ -548,6 +551,34 @@ def _session_once(url: str, timeout: float, cap: int):
                 _session_drop(key, conn)
             raw = raw[:cap]
         return ("body", raw, ctype.strip().lower())
+
+
+_WARM_URLS = (
+    GEO_URL + "?" + urlencode({"name": "Fremont", "count": "1"}),
+    FORECAST_URL
+    + "?"
+    + urlencode(
+        {
+            "latitude": "37.55",
+            "longitude": "-121.99",
+            "current": "temperature_2m",
+            "forecast_days": "1",
+        }
+    ),
+)
+
+
+def prewarm_sessions() -> None:
+    """Open the two Open-Meteo TLS sessions before a question spends the budget."""
+    for url in _WARM_URLS:
+        try:
+            _session_get(url, 12.0, 8000)
+        except Exception:
+            continue
+
+
+def start_search_warm() -> None:
+    threading.Thread(target=prewarm_sessions, name="search-warm", daemon=True).start()
 
 
 def _session_get(url: str, timeout: float, cap: int) -> tuple[bytes, str]:
@@ -755,11 +786,21 @@ def _pack(results: list[dict], limit: int) -> dict:
     return pack_results(results, limit)
 
 
+def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
+    """One extra try when a cold handshake fails and time is still left."""
+    try:
+        return _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
+    except (TimeoutError, socket.timeout, OSError, URLError):
+        if deadline - time.monotonic() <= 0.5:
+            raise
+        return _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
+
+
 def _weather(place: str, opener, deadline: float) -> dict:
     """Open-Meteo forecast. A miss is a sentence, never a model guess."""
     try:
         geo_url = GEO_URL + "?" + urlencode({"name": place, "count": "5"})
-        body, _ctype = _fetch(geo_url, opener, _wide_left(deadline), PAGE_READ_CAP)
+        body, _ctype = _fetch_retry(geo_url, opener, deadline)
         geo = json.loads(body.decode("utf-8", "replace") or "{}")
         picked = pick_place(geo.get("results") if isinstance(geo, dict) else [], place)
         if not picked:
@@ -783,7 +824,7 @@ def _weather(place: str, opener, deadline: float) -> dict:
                 }
             )
         )
-        body, _ctype = _fetch(forecast_url, opener, _wide_left(deadline), PAGE_READ_CAP)
+        body, _ctype = _fetch_retry(forecast_url, opener, deadline)
         forecast = json.loads(body.decode("utf-8", "replace") or "{}")
         text = render_weather(picked, forecast if isinstance(forecast, dict) else {})
         if not text:
@@ -913,7 +954,7 @@ def _wikidata(params: dict, opener, deadline: float) -> dict:
 
 
 def _capital(place: str, opener, deadline: float) -> dict | None:
-    """wbsearchentities, then P36, then the capital's English label."""
+    """Search the place, then P36 alone, then the capital's English label."""
     search = _wikidata(
         {
             "action": "wbsearchentities",
@@ -929,17 +970,17 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
     qid = pick_wikidata_id(search, place)
     if not qid:
         return None
-    entity = _wikidata(
+    claims = _wikidata(
         {
-            "action": "wbgetentities",
-            "ids": qid,
-            "props": "claims",
+            "action": "wbgetclaims",
+            "entity": qid,
+            "property": "P36",
             "format": "json",
         },
         opener,
         deadline,
     )
-    city_id = capital_qid(entity)
+    city_id = capital_qid(claims)
     if not city_id:
         return None
     label = _wikidata(
@@ -953,57 +994,19 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
         opener,
         deadline,
     )
-    text = render_capital(place, entity_label(label, city_id), "Wikidata")
+    text = capital_from_wikidata(place, search, claims, label)
     if not text:
         return None
+    city = entity_label(label, city_id)
     return {
         "status": "ok",
         "sources": [
             {
-                "title": entity_label(label, city_id)[:TITLE_CAP],
+                "title": city[:TITLE_CAP],
                 "url": "https://www.wikidata.org/wiki/" + city_id,
                 "source": "Wikidata",
             }
         ],
-        "context": text,
-        "answer": text,
-    }
-
-
-def _wiki_capital(place: str, opener, deadline: float) -> dict | None:
-    """The place's own page, not a search for the whole question."""
-    url = WIKI_URL + "?" + urlencode({"q": place, "limit": "1"})
-    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
-    data = json.loads(_decode(body) or "{}")
-    pages = data.get("pages") if isinstance(data, dict) else None
-    if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
-        return None
-    title = str(pages[0].get("title") or pages[0].get("key") or "").strip()
-    key = str(pages[0].get("key") or title).strip().replace(" ", "_")
-    if not key:
-        return None
-    summary_url = WIKI_SUMMARY + quote(key, safe="()_-:'.")
-    body, _ctype = _fetch(summary_url, opener, _time_left(deadline), PAGE_READ_CAP)
-    summary = json.loads(_decode(body) or "{}")
-    if not isinstance(summary, dict):
-        return None
-    text = capital_from_summary(place, str(summary.get("extract") or ""))
-    if not text:
-        return None
-    desktop = (
-        summary.get("content_urls")
-        if isinstance(summary.get("content_urls"), dict)
-        else {}
-    )
-    page = ""
-    if isinstance(desktop.get("desktop"), dict):
-        page = str(desktop["desktop"].get("page") or "")
-    if not page:
-        page = "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
-    label = str(summary.get("title") or title)
-    return {
-        "status": "ok",
-        "sources": [{"title": label[:TITLE_CAP], "url": page, "source": "Wikipedia"}],
         "context": text,
         "answer": text,
     }
@@ -1029,16 +1032,10 @@ def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
     if subject:
         place = capital_place(subject)
         if place:
-            found = None
             try:
                 found = _capital(place, opener, deadline)
             except Exception:
                 found = None
-            if found is None:
-                try:
-                    found = _wiki_capital(place, opener, deadline)
-                except Exception:
-                    found = None
             if found is not None:
                 return found
             return {
