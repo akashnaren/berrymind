@@ -13,8 +13,8 @@ from pair.search.answer import (
     DIRECT_READ_S,
     FORECAST_MISS,
     IDENTITY,
+    LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    WIKI_MISS,
     capital_from_wikidata,
     capital_place,
     capital_qid,
@@ -526,7 +526,7 @@ class DirectAnswers(unittest.TestCase):
         search._WEB_CACHE.clear()
         try:
             fallback = lookup_web("What is the capital of Australia?", opener=wiki_only)
-            self.assertEqual(fallback["answer"], WIKI_MISS)
+            self.assertEqual(fallback["answer"], LOOKUP_MISS)
             self.assertNotIn("Canberra", fallback["answer"])
             self.assertFalse(any("wikipedia.org" in url for url in seen))
             self.assertTrue(any("wbsearchentities" in url for url in seen))

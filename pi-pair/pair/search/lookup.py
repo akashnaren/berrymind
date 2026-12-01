@@ -32,8 +32,8 @@ from urllib.request import (
 
 from pair.search.answer import (
     FORECAST_MISS,
+    LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    WIKI_MISS,
     capital_from_wikidata,
     capital_place,
     capital_qid,
@@ -1057,7 +1057,7 @@ def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
                 "status": "failed",
                 "sources": [],
                 "context": "",
-                "answer": WIKI_MISS,
+                "answer": LOOKUP_MISS,
             }
         try:
             found = _wiki_fact(subject, opener, deadline)
@@ -1065,7 +1065,7 @@ def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
             found = None
         if found is not None:
             return found
-        return {"status": "failed", "sources": [], "context": "", "answer": WIKI_MISS}
+        return {"status": "failed", "sources": [], "context": "", "answer": LOOKUP_MISS}
     return None
 
 

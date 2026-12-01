@@ -22,7 +22,7 @@ IDENTITY = (
 )
 QUOTE_MISS = "I couldn't get a live quote right now."
 FORECAST_MISS = "I couldn't get the forecast right now."
-WIKI_MISS = "I couldn't look that up on Wikipedia right now."
+LOOKUP_MISS = "I couldn't look that up right now."
 # News stays on a 3s fetch and a 4s lookup. Weather and quotes get 7s on the
 # node that runs them. The mesh read and the chat join sit just above that.
 STRUCTURED_BUDGET = 7.0
@@ -102,7 +102,36 @@ def news_query(text: str) -> bool:
     return _NEWS_WORD.search(text or "") is not None
 
 
-_BARE_CAPITAL = re.compile(r"(?i)^(?:the\s+)?capital\s+of\s+\S")
+_ASK = re.compile(r"(?i)^(?:what(?:'s|\s+is|s)|which\s+is)\s+")
+_CAPITAL_OF = re.compile(r"(?i)^(?:the\s+)?capital(?:\s+city)?\s+of\s+(.+)$")
+_CAPITAL_OF_X = re.compile(r"(?i)^(.+?)\s+capital(?:\s+city)?$")
+_NOT_PLACES = frozenset(
+    {"venture", "working", "human", "social", "financial", "risk", "private", "equity"}
+)
+# Compact name -> what Wikidata and Open-Meteo know the place as.
+_PLACES = {
+    "usa": "United States",
+    "us": "United States",
+    "america": "United States",
+    "unitedstates": "United States",
+    "unitedstatesofamerica": "United States",
+    "uk": "United Kingdom",
+    "britain": "United Kingdom",
+    "greatbritain": "United Kingdom",
+    "unitedkingdom": "United Kingdom",
+    "uae": "United Arab Emirates",
+    "nyc": "New York",
+    "sf": "San Francisco",
+    "la": "Los Angeles",
+}
+_THE = frozenset({"United States", "United Kingdom", "United Arab Emirates"})
+
+
+def canonical_place(place: str) -> str:
+    """Strip punctuation and a leading 'the', then expand abbreviations."""
+    text = " ".join((place or "").split()).strip(" ?!.,;:\"'")
+    text = re.sub(r"(?i)^the\s+", "", text)
+    return _PLACES.get(re.sub(r"[^a-z]", "", text.lower()), text)
 
 
 def fact_subject(query: str) -> str:
@@ -110,8 +139,9 @@ def fact_subject(query: str) -> str:
     text = " ".join((query or "").split()).strip("?!.,;:\"'")
     if not text or len(text) > 80 or news_query(text):
         return ""
-    if _BARE_CAPITAL.match(text) and len(text.split()) <= 8:
-        return text
+    core = re.sub(r"(?i)^the\s+", "", _ASK.sub("", text))
+    if capital_place(core) and len(core.split()) <= 8:
+        return core
     match = _FACT_OF.match(text)
     if not match:
         return ""
@@ -164,7 +194,7 @@ def weather_place(query: str) -> str | None:
     place = _PLACE.sub(" ", text)
     place = re.sub(r"[?!.]+", " ", place)
     place = " ".join(place.split())
-    return place or "Fremont"
+    return canonical_place(place) or "Fremont"
 
 
 def quote_symbols(query: str) -> tuple[str, str] | None:
@@ -476,10 +506,10 @@ def _words(text: str) -> list[str]:
 def capital_place(subject: str) -> str:
     """The place in 'capital of X'. Empty for any other fact."""
     text = " ".join((subject or "").split())
-    match = re.match(r"(?i)capital\s+of\s+(?:the\s+)?(.+)$", text)
-    if not match:
+    match = _CAPITAL_OF.match(text) or _CAPITAL_OF_X.match(text)
+    if not match or match.group(1).lower() in _NOT_PLACES:
         return ""
-    return match.group(1).strip(" ?!.\"'")
+    return canonical_place(match.group(1))
 
 
 def render_capital(place: str, capital: str, source: str) -> str:
@@ -487,7 +517,8 @@ def render_capital(place: str, capital: str, source: str) -> str:
     city = " ".join((capital or "").split()).strip(" .")
     if not name or not city:
         return ""
-    return f"The capital of {name} is {city}. ({source})"
+    article = "the " if name in _THE else ""
+    return f"The capital of {article}{name} is {city}. ({source})"
 
 
 def pick_wikidata_id(payload, place: str) -> str:
