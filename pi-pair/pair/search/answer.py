@@ -38,6 +38,7 @@ DIRECT_BUDGET_S = 8.5
 
 _WHO = re.compile(r"^(?:who|what) are you(?: anyway)?[?!.]*$", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_ARTICLES = frozenset({"the", "a", "an"})
 _STOP = frozenset({"the", "a", "an", "of", "is", "was", "are", "were"})
 _FACT = re.compile(
     r"\$\s?\d[\d,]*(?:\.\d+)?"
@@ -152,7 +153,8 @@ def pick_place(results, asked: str) -> dict | None:
     """The settlement people mean: the biggest one, anywhere, unless the query names a region.
 
     Population is weighted up for capitals and admin seats. Only candidates
-    within 2x of the best score are tied, and the tie goes to the US.
+    within 2x of the best score are tied, and the tie goes to a US town that
+    is itself settled, so a small place never beats a bigger one on country.
     """
     rows = [
         row
@@ -172,7 +174,12 @@ def pick_place(results, asked: str) -> dict | None:
         return None
     top = max(score(row) for row in rows)
     close = [row for row in rows if score(row) * _REGION_TIE >= top]
-    us = [row for row in close if str(row.get("country_code") or "").upper() == "US"]
+    us = [
+        row
+        for row in close
+        if str(row.get("country_code") or "").upper() == "US"
+        and (row.get("population") or 0) >= SETTLED_POPULATION
+    ]
     return max(us or close, key=score)
 
 
@@ -579,6 +586,11 @@ def _stem(word: str) -> str:
     return (
         word[:-1] if len(word) > 3 and word.endswith("s") and word[-2] != "s" else word
     )
+
+
+def bare_stems(text) -> set[str]:
+    """`stems` without articles, so "The Scream" equals "Scream"."""
+    return stems(text) - _ARTICLES
 
 
 def stems(text) -> set[str]:

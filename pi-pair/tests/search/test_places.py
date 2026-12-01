@@ -45,6 +45,7 @@ HITS = {
     "Vell war": ["Q43"],
     "Quibland": ["Q44"],
     "Sweden": ["Q34", "Q35"],
+    "Quill": ["Q70", "Q71"],
 }
 # Property search: id and label, in Wikidata's order.
 PROP_HITS = {
@@ -56,6 +57,7 @@ PROP_HITS = {
     "end time": [("P582", "end time")],
     "president": [("P6", "head of government")],
     "currency": [("P38", "currency")],
+    "author": [("P50", "author")],
 }
 # Geocoder candidates by name: a village called La, then what "LA" is an alias of.
 PLACES = {
@@ -102,6 +104,8 @@ LABELS = {
     "Q44": "Quibland",
     "Q34": "Sweden",
     "Q35": "Swedish Crown",
+    "Q70": "Quill",
+    "Q71": "Quill",
 }
 PROPS = {
     ("Q2", "P36"): _claim(id="Q20"),
@@ -115,6 +119,7 @@ PROPS = {
     ),
     ("Q42", "P112"): _claim(id="Q60") + _claim(id="Q50"),
     ("Q43", "P582"): _claim("time", time="+1945-09-02T00:00:00Z", precision=11),
+    ("Q71", "P50"): _claim(id="Q72"),
     ("Q34", "P38"): _claim(id="Q36"),
     ("Q35", "P38"): _claim(id="Q37"),
     ("Q44", "P1539"): _claim("quantity", amount="+1", unit="1"),
@@ -133,6 +138,8 @@ SITELINKS = {
     "Q41": 90,
     "Q34": 50,
     "Q35": 500,
+    "Q70": 300,
+    "Q71": 20,
 }
 CITIES = {
     "Q20": "Smallton",
@@ -152,6 +159,9 @@ CITIES = {
     "P38": "currency",
     "Q36": "Swedish krona",
     "Q37": "Crown",
+    "Q71": "Quill",
+    "Q72": "Ann Quillman",
+    "P50": "author",
 }
 
 # What a person types, the place we search for, and the capital that wins.
@@ -374,6 +384,7 @@ class Places(unittest.TestCase):
                 "Vell war - end time: 2 September 1945. (Wikidata)",
             ),
             ("population of Quibland", "Quibland - population: 900. (Wikidata)"),
+            ("who wrote Quill", "Quill - author: Ann Quillman. (Wikidata)"),
         ):
             with self.subTest(prompt):
                 self.assertEqual(lookup_web(prompt, opener=opener)["answer"], answer)
@@ -483,6 +494,8 @@ class Places(unittest.TestCase):
             ("fun fact about owls", "topic"),
             ("How does a transistor work?", "topic"),
             ("who invented the telephone", "fact"),
+            ("who wrote Pride and Prejudice", "fact"),
+            ("who painted The Scream", "fact"),
             ("write a poem about owls", "web"),
             ("what is 12*4", "direct"),
             ("what do you think of my plan", "web"),
