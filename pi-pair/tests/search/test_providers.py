@@ -144,6 +144,15 @@ class Fetchers(unittest.TestCase):
         self.assertIn("Quibs are small.", found["context"])
         self.assertGreater(len(found["sources"]), 1)
 
+    def test_a_bare_number_names_no_entity(self):
+        for text, want in (
+            ("list 5 classic films", ""),
+            ("who is Tom Hanks", "Tom Hanks"),
+            ("what is Windows 11", "Windows 11"),
+        ):
+            with self.subTest(text):
+                self.assertEqual(providers._entity(text), want)
+
     def test_a_ticker_that_spells_a_common_word_is_not_a_match(self):
         def hit(symbol, kind, name, score):
             return {

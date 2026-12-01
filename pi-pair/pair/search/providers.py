@@ -122,7 +122,8 @@ def _rest(text: str) -> str:
 
 
 def _entity(text: str) -> str:
-    """The longest run of capitalized or numeric words after the first word."""
+    """The longest run of capitalized or numeric words after the first word. A
+    bare number names nothing."""
     words = re.findall(r"[\w.&'-]+", text or "")
     best: list[str] = []
     run: list[str] = []
@@ -133,7 +134,7 @@ def _entity(text: str) -> str:
                 best = run
         else:
             run = []
-    return " ".join(best)
+    return "" if all(w[:1].isdigit() for w in best) else " ".join(best)
 
 
 def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
