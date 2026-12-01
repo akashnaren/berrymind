@@ -134,8 +134,26 @@ def pick_symbol(payload, ask: str) -> str:
     return ""
 
 
+_CLASS_WEIGHT = {"PPLC": 2.0, "PPLA": 1.5, "PPLA2": 1.2}
+_REGION_TIE = 2.0
+
+
+def _names_region(row: dict, asked: str) -> bool:
+    words = set(re.findall(r"[a-z]+", asked.casefold()))
+    code = str(row.get("country_code") or "")
+    return any(
+        str(row.get(field) or "").casefold() in asked.casefold()
+        for field in ("admin1", "country")
+        if row.get(field)
+    ) or (len(code) == 2 and code.casefold() in words and asked.casefold() != code)
+
+
 def pick_place(results, asked: str) -> dict | None:
-    """Settlements first, then US, then the most populous. Bare Fremont is Fremont, California."""
+    """The settlement people mean: the biggest one, anywhere, unless the query names a region.
+
+    Population is weighted up for capitals and admin seats. Only candidates
+    within 2x of the best score are tied, and the tie goes to the US.
+    """
     rows = [
         row
         for row in results or []
@@ -143,8 +161,19 @@ def pick_place(results, asked: str) -> dict | None:
     ]
     towns = [r for r in rows if str(r.get("feature_code") or "").startswith("PPL")]
     rows = towns or rows
-    us = [row for row in rows if str(row.get("country_code") or "").upper() == "US"]
-    return max(us or rows, key=lambda row: row.get("population") or 0, default=None)
+    named = [row for row in rows if _names_region(row, asked)]
+    rows = named or rows
+
+    def score(row: dict) -> float:
+        weight = _CLASS_WEIGHT.get(str(row.get("feature_code") or ""), 1.0)
+        return (row.get("population") or 0) * weight
+
+    if not rows:
+        return None
+    top = max(score(row) for row in rows)
+    close = [row for row in rows if score(row) * _REGION_TIE >= top]
+    us = [row for row in close if str(row.get("country_code") or "").upper() == "US"]
+    return max(us or close, key=score)
 
 
 def settled(place) -> bool:

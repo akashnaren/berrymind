@@ -15,6 +15,7 @@ from pair.search.answer import (
     explains,
     extract_fact,
     limit_sentences,
+    pick_place,
     rank_pages,
 )
 from pair.turn.calc import answer as calc_answer
@@ -206,6 +207,53 @@ class Ranking(unittest.TestCase):
             extract_fact("speed of light", extract, False),
             "The speed of light is a constant.",
         )
+
+
+class Geocoding(unittest.TestCase):
+    @staticmethod
+    def town(name, country, region, population, code="PPL"):
+        return {
+            "name": name,
+            "country_code": country,
+            "country": {"US": "United States", "FR": "France", "GB": "United Kingdom"}[
+                country
+            ],
+            "admin1": region,
+            "population": population,
+            "feature_code": code,
+            "latitude": 1.0,
+            "longitude": 2.0,
+        }
+
+    def test_the_biggest_settlement_wins_anywhere_and_the_us_only_breaks_close_ties(
+        self,
+    ):
+        paris_fr = self.town("Paris", "FR", "Ile-de-France", 2_100_000, "PPLC")
+        paris_tx = self.town("Paris", "US", "Texas", 25_000)
+        london_uk = self.town("London", "GB", "England", 8_900_000, "PPLC")
+        london_ky = self.town("London", "US", "Kentucky", 8_000)
+        big_us = self.town("Springfield", "US", "Missouri", 169_000)
+        big_uk = self.town("Springfield", "GB", "Essex", 120_000)
+        far_us = self.town("Springfield", "US", "Ohio", 58_000)
+        hill = {
+            "name": "Parish",
+            "feature_code": "HLL",
+            "latitude": 1.0,
+            "longitude": 2.0,
+        }
+        for asked, rows, expected in (
+            ("Paris", [paris_tx, paris_fr], paris_fr),
+            ("Paris", [paris_fr, paris_tx], paris_fr),
+            ("London", [london_ky, london_uk], london_uk),
+            ("Springfield", [big_uk, big_us], big_us),
+            ("Springfield", [far_us, big_uk], big_uk),
+            ("Paris, Texas", [paris_fr, paris_tx], paris_tx),
+            ("Paris France", [paris_tx, paris_fr], paris_fr),
+            ("Paris", [hill, paris_tx], paris_tx),
+            ("Paris", [], None),
+        ):
+            with self.subTest(asked, rows=len(rows)):
+                self.assertEqual(pick_place(rows, asked), expected)
 
 
 class Hedge(unittest.TestCase):

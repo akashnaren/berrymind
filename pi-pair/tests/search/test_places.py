@@ -49,6 +49,8 @@ HITS = {
 # Property search: id and label, in Wikidata's order.
 PROP_HITS = {
     "height": [("P2048", "height"), ("P2044", "elevation above sea level")],
+    "depth": [("P4511", "vertical depth")],
+    "elevation": [("P2044", "elevation above sea level")],
     "population": [("P1539", "female population"), ("P1082", "population")],
     "found": [("P571", "inception"), ("P112", "founded by")],
     "end time": [("P582", "end time")],
@@ -349,6 +351,18 @@ class Places(unittest.TestCase):
         for prompt, answer in (
             (
                 "how tall is Mount Quib",
+                "Mount Quib - elevation above sea level: 4,200 metre. (Wikidata)",
+            ),
+            (
+                "height of Mount Quib",
+                "Mount Quib - elevation above sea level: 4,200 metre. (Wikidata)",
+            ),
+            (
+                "depth of Mount Quib",
+                "Mount Quib - elevation above sea level: 4,200 metre. (Wikidata)",
+            ),
+            (
+                "elevation of Mount Quib",
                 "Mount Quib - elevation above sea level: 4,200 metre. (Wikidata)",
             ),
             (

@@ -77,6 +77,13 @@ HN_URL = "https://hn.algolia.com/api/v1/search"
 DDG_LITE = "https://lite.duckduckgo.com/lite/"
 DDG_HTML = "https://html.duckduckgo.com/html/"
 INSTANT_URL = "https://api.duckduckgo.com/"
+# Height, depth and altitude are one dimension; Wikidata stores them as the
+# signed "elevation above sea level" when the item has no property of its own.
+VERTICAL_SIBLING = {
+    "depth": "elevation",
+    "height": "elevation",
+    "altitude": "elevation",
+}
 GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
@@ -841,7 +848,7 @@ def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
 
 
 def _geocode(name: str, opener, deadline: float) -> list[dict]:
-    url = GEO_URL + "?" + urlencode({"name": name, "count": "5"})
+    url = GEO_URL + "?" + urlencode({"name": name, "count": "10"})
     body, _ctype = _fetch_retry(url, opener, deadline)
     geo = json.loads(body.decode("utf-8", "replace") or "{}")
     rows = geo.get("results") if isinstance(geo, dict) else []
@@ -1120,11 +1127,14 @@ def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
     asks for. A numeric question may also use a property known by that name
     (height for elevation).
     """
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        items, props = pool.map(
-            lambda ask: _wd_search(ask[0], ask[1], opener, deadline),
-            ((plan.entity, "item"), (plan.attr, "property")),
+    sibling = VERTICAL_SIBLING.get(plan.attr)
+    asks = [(plan.entity, "item"), (plan.attr, "property")]
+    asks += [(sibling, "property")] if sibling else []
+    with ThreadPoolExecutor(max_workers=len(asks)) as pool:
+        items, props, *more = pool.map(
+            lambda ask: _wd_search(ask[0], ask[1], opener, deadline), asks
         )
+    props = props + [r for rows in more for r in rows if r not in props]
     exact = [r for r in items if stems(r.get("label")) == stems(plan.entity)]
     pool_ids = [str(r["id"]) for r in exact or items if r.get("id")]
     if not pool_ids or not props:
@@ -1132,7 +1142,7 @@ def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
     sizes = _sitelinks(pool_ids, opener, deadline) if len(pool_ids) > 1 else {}
     qid = max(pool_ids, key=lambda i: sizes.get(i, 0))
     words = name_words(plan.attr)
-    kinds = _answer_types(plan.query)
+    kinds = _answer_types(plan.query) | ({"quantity"} if plan.numeric else set())
 
     def named(row: dict) -> bool:
         return any(w[:5] in str(row.get("label") or "").casefold() for w in words)

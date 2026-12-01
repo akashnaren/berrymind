@@ -41,7 +41,7 @@ _ADJ_NOUN = {
     "fast": "speed",
 }
 MEASURES = frozenset(
-    "distance speed height length width depth weight mass population area "
+    "distance speed elevation altitude height length width depth weight mass population area "
     "temperature size diameter radius age volume density cost price".split()
 )
 _MEASURE_TO = re.compile(
