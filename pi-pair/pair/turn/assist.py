@@ -347,6 +347,56 @@ def friendly_greeting(prompt: str) -> str:
     return "Hi! What can I help you with?"
 
 
+_THANKS = re.compile(r"\b(?:thanks?|thank\s+you|thx|ty)\b", re.I)
+_BYE = re.compile(r"\b(?:bye|goodbye|see\s+you)\b", re.I)
+_HOW = re.compile(r"\bhow\s+(?:are\s+you|'?s\s+it\s+going)", re.I)
+
+
+def smalltalk_reply(prompt: str) -> str:
+    """A fixed line for small talk when the model gave nothing usable."""
+    line = _line(prompt)
+    if _THANKS.search(line):
+        return "You're welcome!"
+    if _BYE.search(line):
+        return "Bye! Talk soon."
+    if _HOW.search(line):
+        return "Doing well, thanks for asking! How can I help?"
+    return friendly_greeting(prompt)
+
+
+_STEP = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?step[ \t]*\d+[ \t]*(?:\*\*)?[ \t]*[:.)\-\u2013][ \t]*(?:\*\*)?[ \t]*",
+    re.I,
+)
+_PLAN = re.compile(
+    r"\b(?:confirm the context|identify that|provide the answer|the user (?:is asking|wants|asked|said)|"
+    r"i (?:should|need to|will) (?:respond|answer|provide|confirm|identify))\b",
+    re.I,
+)
+
+
+def strip_scaffold(text: str, small: bool = False) -> str:
+    """Drop `Step N:` labels and planner lines. Fenced blocks are left alone.
+
+    A step list that is the real answer keeps its words without the label. A
+    line that narrates the plan goes, and small talk drops every step line.
+    """
+    kept: list[str] = []
+    fenced = False
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        stepped = None if fenced else _STEP.match(line)
+        if stepped:
+            if small:
+                continue
+            line = line[stepped.end() :]
+        if not fenced and _PLAN.search(line) and (stepped or small):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
 def leaks_infra(text: str) -> bool:
     return bool(_INFRA.search(text or "") or _META.search(text or ""))
 

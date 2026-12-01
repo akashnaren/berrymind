@@ -933,7 +933,7 @@ class PairHttp(unittest.TestCase):
             port,
             {
                 "model": "qwen3:0.6b",
-                "messages": [{"role": "user", "content": "hi"}],
+                "messages": [{"role": "user", "content": "tell me more"}],
                 "stream": False,
                 "think": "medium",
             },
@@ -1063,7 +1063,7 @@ class PairHttp(unittest.TestCase):
             port,
             {
                 "model": "qwen3:0.6b",
-                "messages": [{"role": "user", "content": "hi again"}],
+                "messages": [{"role": "user", "content": "tell me more"}],
                 "stream": False,
                 "think": "high",
                 "temperature": 0.2,
@@ -1200,7 +1200,7 @@ class PairHttp(unittest.TestCase):
                 "messages": [
                     {"role": "user", "content": "What changed?"},
                     {"role": "assistant", "content": "A short note."},
-                    {"role": "user", "content": "Hi!"},
+                    {"role": "user", "content": "And then?"},
                 ],
                 "stream": False,
             },
@@ -1213,7 +1213,7 @@ class PairHttp(unittest.TestCase):
         blob = json.dumps(OllamaFake.last_payload["messages"])
         self.assertIn("What changed?", blob)
         self.assertIn("A short note.", blob)
-        self.assertIn("Hi!", blob)
+        self.assertIn("And then?", blob)
 
     def test_chat_label_script_votes_the_reply(self):
         import subprocess
@@ -1330,12 +1330,13 @@ class PairHttp(unittest.TestCase):
         relayed = []
         original = relay_routes.relay_chat
 
-        def fake_relay(payload, target, mesh, mode=""):
+        def fake_relay(payload, target, mesh, mode="", session=None):
             relayed.append(
                 {
                     "target": target,
                     "mesh": mesh,
                     "mode": mode,
+                    "session": session,
                     "body": json.loads(payload.decode() or "{}"),
                 }
             )
@@ -1359,11 +1360,21 @@ class PairHttp(unittest.TestCase):
                     "messages": [{"role": "user", "content": "Hi!"}],
                     "stream": False,
                 },
-                {"X-Pi-Target": "auto", "X-Pi-Mesh": "on"},
+                {
+                    "X-Pi-Target": "auto",
+                    "X-Pi-Mesh": "on",
+                    "X-Pi-Client": "client-a",
+                    "X-Pi-Chat": "chat-a",
+                },
             )
             self.assertEqual(status, 200, role)
             self.assertEqual(body["choices"][0]["message"]["content"], "from pi4", role)
             self.assertEqual(len(relayed), 1, role)
+            self.assertEqual(
+                relayed[0]["session"],
+                {"X-Pi-Client": "client-a", "X-Pi-Chat": "chat-a"},
+                role,
+            )
             self.assertEqual(relayed[0]["body"]["messages"][0]["content"], "Hi!", role)
             relayed.clear()
             status, headers, body = self._post(

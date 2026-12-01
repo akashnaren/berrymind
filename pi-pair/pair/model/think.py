@@ -228,15 +228,3 @@ def split_ollama_message(message: dict | None) -> tuple[str, str]:
     answer, leaked = peel_think(content)
     parts = [part for part in (native.strip(), leaked) if part]
     return answer, "\n".join(parts)
-
-
-def with_force(messages: list, thought: str = "") -> list:
-    """Ask for the answer after the thinking cap. This turn is not history.
-
-    A partial thought is context for that one call. It is not saved.
-    """
-    note = FORCE_NOTE
-    clipped = (thought or "").strip()
-    if clipped:
-        note = "Partial reasoning, for context only:\n" + clipped + "\n\n" + FORCE_NOTE
-    return [*list(messages or []), {"role": "user", "content": note}]

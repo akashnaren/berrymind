@@ -76,21 +76,6 @@ def llamacpp_delta(line: str):
     return delta, False, False
 
 
-def ollama_event(line: str):
-    """Return (text, done, skip, done_reason). One JSON parse."""
-    raw = line.strip()
-    if not raw:
-        return "", False, True, ""
-    try:
-        obj = json.loads(raw)
-    except json.JSONDecodeError:
-        return "", False, True, ""
-    chunk = (obj.get("message") or {}).get("content") or ""
-    done = bool(obj.get("done"))
-    reason = str(obj.get("done_reason") or "") if done else ""
-    return chunk, done, False, reason
-
-
 def llamacpp_event(line: str):
     """Return (text, done, skip, finish_reason). One JSON parse."""
     raw = line.strip()

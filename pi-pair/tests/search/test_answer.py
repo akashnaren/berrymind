@@ -550,7 +550,7 @@ class DirectAnswers(unittest.TestCase):
                 self.assertEqual(cold["answer"], _WEATHER)
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(
-                    search._WEB_CACHE["Fremont weather"][1], search.WEATHER_TTL
+                    search._WEB_CACHE["weather|fremont weather"][1], search.WEATHER_TTL
                 )
                 warm = lookup_web("Fremont weather")
                 self.assertEqual(warm["answer"], _WEATHER)
@@ -565,7 +565,7 @@ class DirectAnswers(unittest.TestCase):
                 search._fetch = real
             self.assertEqual(miss["answer"], FORECAST_MISS)
             self.assertLessEqual(
-                search._WEB_CACHE["Oakland weather"][1], search._WEB_FAIL_TTL
+                search._WEB_CACHE["weather|oakland weather"][1], search._WEB_FAIL_TTL
             )
 
             class _Hold:

@@ -39,12 +39,13 @@ class LedgerTests(unittest.TestCase):
             {"role": "user", "content": "And who wrote Pride and Prejudice?"},
         ]
         facts = "user said the locker code is 4182"
-        first = shape_messages(
-            turns, turns[-1]["content"], facts=facts, summary="Canberra."
-        )
-        second = shape_messages(
-            turns, turns[-1]["content"], facts=facts, summary="Canberra."
-        )
+        with patch("pair.turn.shape.wants_artifact", return_value=True):
+            first = shape_messages(
+                turns, turns[-1]["content"], facts=facts, summary="Canberra."
+            )
+            second = shape_messages(
+                turns, turns[-1]["content"], facts=facts, summary="Canberra."
+            )
         self.assertEqual(first, second)
         self.assertEqual(first[0]["role"], "system")
         self.assertEqual(first[1], sample_turns()[0])

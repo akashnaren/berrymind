@@ -21,8 +21,25 @@ def brain_chat_url() -> str:
     return f"http://{peer['host']}:{port}/v1/chat/completions"
 
 
+SESSION_HEADERS = ("X-Pi-Client", "X-Pi-Chat", "X-Pi-Request-Id")
+
+
+def session_headers(headers) -> dict[str, str]:
+    """The caller's own ids. pi4 keys memory, fairness, and feedback on them."""
+    found = {}
+    for name in SESSION_HEADERS:
+        value = str(headers.get(name) or "").strip() if headers is not None else ""
+        if value:
+            found[name] = value
+    return found
+
+
 def relay_chat(
-    payload: bytes, target: str, mesh: str, mode: str = ""
+    payload: bytes,
+    target: str,
+    mesh: str,
+    mode: str = "",
+    session: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], bytes]:
     """Hand the chat to pi4. This relay does not search and does not generate."""
     headers = {
@@ -32,6 +49,7 @@ def relay_chat(
     }
     if mode:
         headers["X-Pi-Mode"] = mode
+    headers.update(session or {})
     request = urllib.request.Request(
         brain_chat_url(),
         data=payload,
@@ -77,7 +95,11 @@ class RelayRoutes:
         mesh = (self.headers.get("X-Pi-Mesh") or "on").strip()
         try:
             status, headers, body = relay_chat(
-                payload, target, mesh, getattr(self, "pi_mode", "") or ""
+                payload,
+                target,
+                mesh,
+                getattr(self, "pi_mode", "") or "",
+                session_headers(self.headers),
             )
         except RuntimeError as error:
             self._error(str(error))
@@ -114,6 +136,7 @@ class RelayRoutes:
         tier = getattr(self, "pi_mode", "") or ""
         if tier:
             forward["X-Pi-Mode"] = tier
+        forward.update(session_headers(self.headers))
         request = urllib.request.Request(
             brain_chat_url(),
             data=payload,

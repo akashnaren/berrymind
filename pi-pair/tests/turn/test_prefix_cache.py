@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from pair.ingest.docfit import DOC_HINT
 from pair.model.knobs import tuned_knobs
@@ -63,7 +64,7 @@ def _persona_prefix(rendered: str, persona: str) -> str:
 
 
 def _prefix(rendered: str) -> str:
-    marker = "Paris.<|im_end|>\n" + _USER_MARK
+    marker = "```md\nstep\n```<|im_end|>\n" + _USER_MARK
     index = rendered.index(marker)
     return rendered[: index + len(marker)]
 
@@ -141,6 +142,12 @@ def _assert_folded_prose(case: unittest.TestCase, content: str, label: str) -> N
 
 
 class PrefixCache(unittest.TestCase):
+    def setUp(self):
+        # These cases are about the sample block, which only artifact turns carry.
+        patcher = patch("pair.turn.shape.wants_artifact", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _shaped(self, knobs: dict) -> list[tuple[str, list]]:
         question = "Where is the hall bench?"
         cases = [

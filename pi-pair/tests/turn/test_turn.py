@@ -270,7 +270,7 @@ class TurnShape(unittest.TestCase):
     def test_four_tokens_over_clips_the_caller_before_a_sample(self):
         persona = "Persona sentence stays exact."
         caller = "Attached note " + ("detail " * 40)
-        question = "Where is the key?"
+        question = "Chart where the key is"
         facts = "the spare key stays in the blue mug"
         wide = shape_messages(
             [
@@ -310,7 +310,7 @@ class TurnShape(unittest.TestCase):
     def test_history_drops_before_notes_and_samples(self):
         """Tail notes and the summary wait until non-sample history is gone."""
         samples = sample_turns()
-        question = "Where is the capital?"
+        question = "Chart where the capital is"
         summary = "Earlier talk kept the spare key in the blue mug. " * 4
         sources = "\n".join(
             f"- src{index:02d} (example.com): result {index} about the topic"
@@ -359,12 +359,12 @@ class TurnShape(unittest.TestCase):
         # 8 pairs of 130-token rows plus the 1859-character note. Four of
         # those rows are 520 tokens, so the budget sits that far under.
         self.assertEqual(row_tokens, 130)
-        self.assertEqual(pre, 2995)
-        self.assertEqual(pre - 4 * row_tokens, 2475)
+        self.assertEqual(pre, 2959)
+        self.assertEqual(pre - 4 * row_tokens, 2439)
         cases = (
             ("sources", pairs(30, 200), short_note, "", 2048, "", ""),
             ("summary", pairs(30, 200), "", summary, 2048, "", ""),
-            ("four-rows", long_history, long_note, "", 2475, "H03-", "H04-"),
+            ("four-rows", long_history, long_note, "", 2439, "H03-", "H04-"),
             ("deeper", long_history, long_note, "", 1859, "H08-", "H09-"),
             ("eighty", pairs(80, 200), short_note, "", 2048, "", ""),
         )
@@ -1762,7 +1762,7 @@ class TurnHttp(unittest.TestCase):
             self.assertTrue(any("pi_replace" in line for line in raw.splitlines()))
             self.assertTrue(all("ransomware" not in piece.lower() for piece in pieces))
             self.assertNotIn("ransomware", shown.lower())
-            self.assertEqual(last_completion()["answer"], HARM_REFUSAL)
+            self.assertEqual(last_completion("127.0.0.1")["answer"], HARM_REFUSAL)
             self.assertEqual(ScriptOllama.posts, 1)
         ScriptOllama.replies = [
             {"chunks": [safe, leaked], "done_reason": "stop"},
@@ -1773,7 +1773,7 @@ class TurnHttp(unittest.TestCase):
         self.assertEqual(shown, safe + leaked)
         self.assertNotIn("pi_replace", raw)
         self.assertNotEqual(shown, HARM_REFUSAL)
-        self.assertEqual(last_completion()["answer"], safe + leaked)
+        self.assertEqual(last_completion("127.0.0.1")["answer"], safe + leaked)
 
         ScriptOllama.replies = [
             {"chunks": ["1. 4\n", "2. 9"], "done_reason": "stop"},
@@ -1918,7 +1918,7 @@ class TurnHttp(unittest.TestCase):
         self.assertNotEqual(body.get("pi_model"), "canned")
         self.assertNotEqual(resp_headers.get("X-Pi-Chip"), "cache")
         self.assertEqual(ScriptOllama.posts, 1)
-        self.assertEqual(last_completion()["answer"], short)
+        self.assertEqual(last_completion("127.0.0.1")["answer"], short)
 
     def test_sampling_uses_presence_penalty_and_repeats_are_not_clipped(self):
         loop = "\n".join(f"{index}. The Pursuit of Happo" for index in range(1, 5))

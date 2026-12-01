@@ -306,7 +306,7 @@ class ThinkHttp(unittest.TestCase):
         self.assertEqual(message["content"], HARM_REFUSAL)
         self.assertNotIn("reasoning_content", message)
         self.assertNotIn("malware", json.dumps(message))
-        saved = last_completion()
+        saved = last_completion("127.0.0.1")
         self.assertEqual(saved["answer"], HARM_REFUSAL)
         self.assertNotIn("malware", json.dumps(saved))
         self.assertEqual(self.forwarded, [])
@@ -376,7 +376,7 @@ class ThinkHttp(unittest.TestCase):
         self.assertIn(HARM_REFUSAL, raw)
         self.assertNotIn("malware", raw.lower())
         self.assertEqual(self.forwarded, [])
-        saved = last_completion()
+        saved = last_completion("127.0.0.1")
         self.assertEqual(saved["answer"], HARM_REFUSAL)
         self.assertNotIn("malware", json.dumps(saved))
 
@@ -415,7 +415,7 @@ class ThinkHttp(unittest.TestCase):
         self.assertNotIn("pi_reasoning_clear", raw)
         self.assertNotIn("pi_replace", raw)
         self.assertEqual(
-            last_completion()["answer"], "Shorter wavelengths scatter more."
+            last_completion("127.0.0.1")["answer"], "Shorter wavelengths scatter more."
         )
         self.assertEqual(
             self.forwarded[0]["answer"], "Shorter wavelengths scatter more."
@@ -447,7 +447,7 @@ class ThinkHttp(unittest.TestCase):
         self.assertIn(EFFORT_HINT["high"], sent)
         message = body["choices"][0]["message"]
         self.assertEqual(message["content"], "the answer")
-        saved = last_completion()
+        saved = last_completion("127.0.0.1")
         self.assertEqual(saved["answer"], "the answer")
         queued = Path(self._tmp.name) / "train" / "pending" / "queue.jsonl"
         self.assertTrue(queued.exists())
@@ -561,7 +561,7 @@ class ThinkHttp(unittest.TestCase):
         omitted = self._post(
             port,
             {
-                "messages": [{"role": "user", "content": "hi"}],
+                "messages": [{"role": "user", "content": "tell me more"}],
                 "stream": False,
                 "web_search": False,
             },
@@ -575,7 +575,7 @@ class ThinkHttp(unittest.TestCase):
             port,
             {
                 "think": "medium",
-                "messages": [{"role": "user", "content": "hi"}],
+                "messages": [{"role": "user", "content": "tell me more"}],
                 "stream": False,
                 "web_search": False,
             },

@@ -377,12 +377,6 @@ def warm_model(model: str | None = None) -> None:
         drop_warm_slot()
 
 
-def warm_pro_model() -> None:
-    """POST /api/chat for Pro. No-op off the brain. Failures are logged."""
-    _flash, pro = resident_tags()
-    warm_model(pro)
-
-
 def start_pro_warm() -> threading.Thread:
     """Daemon preload so listen is not blocked on either tag.
 
