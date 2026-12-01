@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 from pair.search import units
 from pair.search.answer import (
     lead_sentences,
+    name_words,
     news_answer,
     pick_place,
     pick_symbol,
@@ -187,7 +188,12 @@ def _geocode(name: str, opener, deadline: float) -> list[dict]:
     body, _ctype = _fetch_retry(url, opener, deadline)
     geo = json.loads(body.decode("utf-8", "replace") or "{}")
     rows = geo.get("results") if isinstance(geo, dict) else []
-    return [row for row in rows or [] if isinstance(row, dict)]
+    rows = [row for row in rows or [] if isinstance(row, dict)]
+    # The geocoder also matches alternate names, so a bigger town can come back
+    # for a name it does not carry. Rows named as asked are the candidates.
+    asked = set(name_words(name))
+    named = [r for r in rows if set(name_words(r.get("name"))) <= asked]
+    return named or rows
 
 
 def _weather(query: str, opener, deadline: float) -> dict | None:
