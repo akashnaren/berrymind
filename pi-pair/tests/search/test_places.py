@@ -12,16 +12,23 @@ import unittest
 from urllib.parse import parse_qs, urlparse
 
 from pair.search import lookup as search
-from pair.search.answer import (
-    LOOKUP_MISS,
-)
+from pair.search.answer import LOOKUP_MISS, pick_symbol
 from pair.search.lookup import lookup_web
 from pair.search.plan import understand
 from tests.search.test_answer import _Resp
 
 
-def _claim(**value):
-    return [{"mainsnak": {"datavalue": {"value": value}}}]
+def _claim(kind="wikibase-entityid", **value):
+    return [{"mainsnak": {"datavalue": {"type": kind, "value": value}}}]
+
+
+def _dated(amount, when):
+    quantity = {"amount": amount, "unit": "1"}
+    return {
+        "rank": "normal",
+        "mainsnak": {"datavalue": {"type": "quantity", "value": quantity}},
+        "qualifiers": {"P585": [{"datavalue": {"value": {"time": when}}}]},
+    }
 
 
 # Wikidata: search hits per query, then the property each entity carries.
@@ -32,6 +39,49 @@ HITS = {
     "Vell": ["Q5", "Q6"],
     "Brightport": ["Q8"],
     "BP": ["Q9", "Q8"],
+    "LA": ["Q10", "Q11"],
+    "Mount Quib": ["Q41", "Q40"],
+    "Zorpco": ["Q42"],
+    "Vell war": ["Q43"],
+    "Quibland": ["Q44"],
+}
+# Property search: id and label, in Wikidata's order.
+PROP_HITS = {
+    "height": [("P2048", "height"), ("P2044", "elevation above sea level")],
+    "population": [("P1539", "female population"), ("P1082", "population")],
+    "found": [("P571", "inception"), ("P112", "founded by")],
+    "end time": [("P582", "end time")],
+    "president": [("P6", "head of government")],
+}
+# Geocoder candidates by name: a village called La, then what "LA" is an alias of.
+PLACES = {
+    "LA": [
+        {"name": "La", "feature_code": "PPL", "country_code": "KH", "population": 0}
+    ],
+    "Lostburg": [
+        {
+            "name": "Lostburg",
+            "latitude": 33.0,
+            "longitude": -118.0,
+            "feature_code": "PPLA2",
+            "country_code": "US",
+            "population": 3000000,
+        },
+        {
+            "name": "Lostburg",
+            "feature_code": "PPL",
+            "country_code": "FR",
+            "population": 900,
+        },
+    ],
+    "Laoland": [
+        {
+            "name": "Laoland",
+            "feature_code": "PCLI",
+            "country_code": "LA",
+            "population": 7000000,
+        }
+    ],
 }
 LABELS = {
     "Q8": "Brightport",
@@ -39,6 +89,13 @@ LABELS = {
     "Q2": "Zorland",
     "Q3": "Zorland Union",
     "Q9": "Bpex",
+    "Q10": "Lostburg",
+    "Q11": "Laoland",
+    "Q40": "Mount Quib",
+    "Q41": "Quib Mountains",
+    "Q42": "Zorpco",
+    "Q43": "Vell war",
+    "Q44": "Quibland",
 }
 PROPS = {
     ("Q2", "P36"): _claim(id="Q20"),
@@ -46,9 +103,35 @@ PROPS = {
     ("Q5", "P36"): _claim(id="Q50"),
     ("Q6", "P36"): _claim(id="Q60"),
     ("Q8", "P625"): _claim(latitude=12.5, longitude=-45.25),
+    ("Q10", "P625"): _claim(latitude=33.0, longitude=-118.0),
+    ("Q40", "P2044"): _claim(
+        "quantity", amount="+4200", unit="http://www.wikidata.org/entity/Q11573"
+    ),
+    ("Q42", "P112"): _claim(id="Q60") + _claim(id="Q50"),
+    ("Q43", "P582"): _claim("time", time="+1945-09-02T00:00:00Z", precision=11),
+    ("Q44", "P1539"): _claim("quantity", amount="+1", unit="1"),
+    ("Q44", "P1082"): [
+        _dated("+500", "+2001-00-00T00:00:00Z"),
+        _dated("+900", "+2020-00-00T00:00:00Z"),
+        _dated("+700", "+2010-00-00T00:00:00Z"),
+    ],
 }
-SITELINKS = {"Q2": 12, "Q3": 240, "Q5": 40, "Q6": 40}
-CITIES = {"Q20": "Smallton", "Q30": "Bigburg", "Q50": "Fiveville", "Q60": "Sixville"}
+SITELINKS = {"Q2": 12, "Q3": 240, "Q5": 40, "Q6": 40, "Q40": 5, "Q41": 90}
+CITIES = {
+    "Q20": "Smallton",
+    "Q30": "Bigburg",
+    "Q50": "Fiveville",
+    "Q60": "Sixville",
+    "Q11573": "metre",
+    "P2044": "elevation above sea level",
+    "P112": "founded by",
+    "P582": "end time",
+    "P1082": "population",
+    "Q40": "Mount Quib",
+    "Q42": "Zorpco",
+    "Q43": "Vell war",
+    "Q44": "Quibland",
+}
 
 # What a person types, the place we search for, and the capital that wins.
 CAPITALS = (
@@ -62,6 +145,9 @@ CAPITALS = (
 def wikidata(query: dict):
     action = query["action"][0]
     if action == "wbsearchentities":
+        if query["type"][0] == "property":
+            found = PROP_HITS.get(query["search"][0], [])
+            return {"search": [{"id": i, "label": label} for i, label in found]}
         ids = HITS.get(query["search"][0], [])
         rows = [{"id": i, "label": LABELS.get(i, i)} for i in ids]
         return {"search": rows}
@@ -80,15 +166,39 @@ def wikidata(query: dict):
     return {"entities": {i: {"labels": {"en": {"value": CITIES[i]}}} for i in ids}}
 
 
+def geocode(query: dict):
+    return {
+        "results": [
+            {"latitude": 1, "longitude": 2, **r}
+            for r in PLACES.get(query["name"][0], [])
+        ]
+    }
+
+
 # Yahoo search: hits in score order. Only a tradable hit named like the ask counts.
 YAHOO = {
     "Zorp": [
         {"symbol": "ZRP=F", "quoteType": "FUTURE", "shortname": "Zorp futures"},
-        {"symbol": "OTHR", "quoteType": "EQUITY", "shortname": "Other Corp"},
-        {"symbol": "ZRPC", "quoteType": "EQUITY", "shortname": "Zorp Corp."},
+        {
+            "symbol": "OTHR",
+            "quoteType": "EQUITY",
+            "shortname": "Other Corp",
+            "score": 50000,
+        },
+        {
+            "symbol": "ZRPC",
+            "quoteType": "EQUITY",
+            "shortname": "Zorp Corp.",
+            "score": 50000,
+        },
     ],
     "quibcoin": [
-        {"symbol": "QBC-USD", "quoteType": "CRYPTOCURRENCY", "shortname": "Quibcoin"}
+        {
+            "symbol": "QBC-USD",
+            "quoteType": "CRYPTOCURRENCY",
+            "shortname": "Quibcoin",
+            "score": 50000,
+        }
     ],
 }
 
@@ -99,7 +209,7 @@ def opener(request, timeout=None):
     if "wikidata.org" in url.netloc:
         body = wikidata(query)
     elif "geocoding-api" in url.netloc:
-        body = {"results": []}
+        body = geocode(query)
     elif "api.open-meteo.com" in url.netloc:
         OPENED.append((query["latitude"][0], query["longitude"][0]))
         body = {
@@ -180,6 +290,34 @@ class Places(unittest.TestCase):
         lookup_web("weather in BP", opener=opener)
         self.assertEqual(OPENED[-1], ("12.5", "-45.25"))
 
+    def test_a_small_geocoder_hit_defers_to_what_wikidata_says_the_alias_names(self):
+        found = lookup_web("weather in LA", opener=opener)
+        self.assertEqual(found["sources"][0]["title"], "Lostburg")
+        self.assertEqual(OPENED[-1], ("33.0", "-118.0"))
+
+    def test_attributes_come_from_the_entity_claims_by_label_search(self):
+        for prompt, answer in (
+            (
+                "how tall is Mount Quib",
+                "Mount Quib - elevation above sea level: 4,200 metre. (Wikidata)",
+            ),
+            (
+                "who founded Zorpco",
+                "Zorpco - founded by: Sixville, Fiveville. (Wikidata)",
+            ),
+            (
+                "when did the Vell war end",
+                "Vell war - end time: 2 September 1945. (Wikidata)",
+            ),
+            ("population of Quibland", "Quibland - population: 900. (Wikidata)"),
+        ):
+            with self.subTest(prompt):
+                self.assertEqual(lookup_web(prompt, opener=opener)["answer"], answer)
+
+    def test_a_property_that_only_an_alias_names_is_not_used_for_who_or_when(self):
+        plan = understand("who is the president of Vell")
+        self.assertIsNone(search._attribute(plan, opener, 1e12))
+
     def test_company_names_resolve_through_yahoo_search(self):
         plan = understand("What's the Zorp stock price?")
         self.assertEqual((plan.kind, plan.entity), ("quote", "Zorp"))
@@ -193,8 +331,47 @@ class Places(unittest.TestCase):
                 answer = lookup_web(prompt, opener=opener)["answer"]
                 self.assertTrue(answer.startswith(symbol + " is $10"), answer)
 
+    def test_a_ticker_that_spells_a_common_word_is_not_a_match(self):
+        def hit(symbol, kind, name, score):
+            return {
+                "symbol": symbol,
+                "quoteType": kind,
+                "shortname": name,
+                "score": score,
+            }
+
+        milk = {
+            "quotes": [
+                hit("MILK", "ETF", "Pacer US Cash Cows Bond ETF", 1e7),
+                hit("DC=F", "FUTURE", "Class III Milk Futures", 30022),
+                hit("ULTJ.JK", "EQUITY", "Ultrajaya Milk Industry & Trading", 20160),
+            ]
+        }
+        coin = {
+            "quotes": [
+                hit("ETH-USD", "CRYPTOCURRENCY", "Ethereum USD", 78315),
+                hit("ETHA", "ETF", "iShares Ethereum Trust ETF", 22742),
+            ]
+        }
+        index = {"quotes": [hit("^GSPC", "INDEX", "S&P 500", 295558)]}
+        faint = {"quotes": [hit("ZZ", "EQUITY", "Zed Corp", 100)]}
+        for payload, ask, symbol in (
+            (milk, "milk", ""),
+            (milk, "MILK", "MILK"),
+            (coin, "ethereum", "ETH-USD"),
+            (index, "S&P 500", "^GSPC"),
+            (faint, "Zed", ""),
+        ):
+            with self.subTest(ask):
+                self.assertEqual(pick_symbol(payload, ask), symbol)
+        self.assertEqual(understand("how much is ethereum").kind, "quote")
+        self.assertEqual(understand("how much is 5+5").kind, "web")
+
     def test_general_facts_ground_on_the_wikipedia_lead_or_not_at_all(self):
-        found = lookup_web("fun fact about quibs", opener=opener)
+        said = lookup_web("fun fact about quibs", opener=opener)
+        self.assertTrue(said["answer"].startswith("Quibs are small. They hum"))
+        self.assertLessEqual(len(said["answer"]), 330 + 14)
+        found = lookup_web("explain quibs", opener=opener)
         self.assertEqual(found["status"], "ok")
         self.assertNotIn("answer", found)
         self.assertEqual(found["sources"][0]["source"], "Wikipedia")
@@ -209,7 +386,7 @@ class Places(unittest.TestCase):
         for prompt, kind in (
             ("fun fact about owls", "topic"),
             ("How does a transistor work?", "topic"),
-            ("who invented the telephone", "topic"),
+            ("who invented the telephone", "fact"),
             ("write a poem about owls", "web"),
             ("what is 12*4", "web"),
             ("what do you think of my plan", "web"),

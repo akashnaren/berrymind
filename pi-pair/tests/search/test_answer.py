@@ -186,7 +186,12 @@ def _fixture_opener(request, timeout=None):
                 {
                     "quotes": [
                         {"symbol": "X=F", "quoteType": "FUTURE", "shortname": name},
-                        {"symbol": found, "quoteType": kind, "shortname": name},
+                        {
+                            "symbol": found,
+                            "quoteType": kind,
+                            "shortname": name,
+                            "score": 50000,
+                        },
                     ]
                 }
             )

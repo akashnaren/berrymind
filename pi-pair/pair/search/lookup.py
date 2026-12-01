@@ -36,10 +36,13 @@ from pair.search.answer import (
     LOOKUP_MISS,
     STRUCTURED_BUDGET,
     capital_qid,
+    claim_values,
     coordinates,
     entity_label,
     extract_fact,
     lead_sentences,
+    name_words,
+    needs_longer_lookup,
     news_answer,
     pack_results,
     pick_entity,
@@ -48,9 +51,12 @@ from pair.search.answer import (
     quote_from_stooq,
     quote_from_yahoo,
     quote_miss,
+    render_attribute,
     render_capital,
     render_quote,
     render_weather,
+    settled,
+    value_refs,
 )
 from pair.search.html_text import (
     parse_ddg_page,
@@ -83,7 +89,7 @@ MAX_RESULTS = 10
 TITLE_CAP = 120
 SNIPPET_CAP = 240
 PAGE_READ_CAP = 32000
-SITELINK_CAP = 400000
+ENTITY_CAP = 400000
 TOPIC_CAP = 520
 MAX_REDIRECTS = 2
 # CGNAT, including Tailscale. Python 3.12 does not mark this range private.
@@ -805,13 +811,45 @@ def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
         return _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
 
 
+def _geocode(name: str, opener, deadline: float) -> list[dict]:
+    url = GEO_URL + "?" + urlencode({"name": name, "count": "5"})
+    body, _ctype = _fetch_retry(url, opener, deadline)
+    geo = json.loads(body.decode("utf-8", "replace") or "{}")
+    rows = geo.get("results") if isinstance(geo, dict) else []
+    return [row for row in rows or [] if isinstance(row, dict)]
+
+
+def _alias_places(place: str, opener, deadline: float) -> list[dict]:
+    """Geocoder candidates for the names Wikidata gives what `place` is an alias of.
+
+    The geocoder matches names, so "LA" finds a village called La. Wikidata's
+    alias search finds the notable thing (Los Angeles); its label geocodes to a city.
+    """
+    try:
+        hits = _wd_search(place, "item", opener, deadline)
+    except Exception:
+        return []
+    names = {str(h.get("label") or ""): 0 for h in hits}
+    names.pop("", None)
+    names = [n for n in names if n.casefold() != place.casefold()][:4]
+
+    def rows(name: str) -> list[dict]:
+        try:
+            return _geocode(name, opener, deadline)
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
+        return [row for found in pool.map(rows, names) for row in found]
+
+
 def _weather(place: str, opener, deadline: float, day: int = 0) -> dict:
     """Open-Meteo forecast. A miss is a sentence, never a model guess."""
     try:
-        geo_url = GEO_URL + "?" + urlencode({"name": place, "count": "5"})
-        body, _ctype = _fetch_retry(geo_url, opener, deadline)
-        geo = json.loads(body.decode("utf-8", "replace") or "{}")
-        picked = pick_place(geo.get("results") if isinstance(geo, dict) else [], place)
+        rows = _geocode(place, opener, deadline)
+        picked = pick_place(rows, place)
+        if not settled(picked):
+            picked = pick_place(rows + _alias_places(place, opener, deadline), place)
         if not picked:
             picked = _located(place, opener, deadline)
         forecast_url = (
@@ -930,76 +968,163 @@ def _quote(symbol: str, opener, deadline: float) -> dict | None:
     return None
 
 
-def _wiki_fact(subject: str, opener, deadline: float) -> dict | None:
-    """Search, then the REST summary. The sentence is copied, not rewritten."""
-    url = WIKI_URL + "?" + urlencode({"q": subject, "limit": "1"})
+def _wiki_page(query: str, terms: str, opener, deadline: float) -> dict | None:
+    """The summary of the search hit whose title and snippet best hold the asked terms."""
+    url = WIKI_URL + "?" + urlencode({"q": query, "limit": "3"})
     body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
-    data = json.loads(_decode(body) or "{}")
-    pages = data.get("pages") if isinstance(data, dict) else None
-    if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
-        return None
-    title = str(pages[0].get("title") or pages[0].get("key") or "").strip()
-    key = str(pages[0].get("key") or title).strip().replace(" ", "_")
+    pages = [p for p in json.loads(_decode(body) or "{}").get("pages") or [] if p]
+    want = set(name_words(terms))
+
+    def fit(page: dict) -> tuple[int, int]:
+        title = set(name_words(page.get("title")))
+        text = name_words(f"{page.get('description')} {page.get('excerpt')}")
+        return len(want & title), len(want & (title | set(text)))
+
+    best = max(pages, key=fit, default=None)
+    key = str((best or {}).get("key") or "").strip().replace(" ", "_")
     if not key:
         return None
-    summary_url = WIKI_SUMMARY + quote(key, safe="()_-:'.")
-    body, _ctype = _fetch(summary_url, opener, _time_left(deadline), PAGE_READ_CAP)
-    summary = json.loads(_decode(body) or "{}")
-    if not isinstance(summary, dict):
+    body, _ctype = _fetch(
+        WIKI_SUMMARY + quote(key, safe="()_-:'."),
+        opener,
+        _time_left(deadline),
+        PAGE_READ_CAP,
+    )
+    page = json.loads(_decode(body) or "{}")
+    page["key"] = key
+    return page if isinstance(page, dict) else None
+
+
+def _wiki_source(page: dict, text: str, answer: bool) -> dict:
+    title = str(page.get("title") or page["key"]).strip()
+    link = ((page.get("content_urls") or {}).get("desktop") or {}).get("page")
+    link = link or "https://en.wikipedia.org/wiki/" + quote(page["key"], safe="()_-:'.")
+    found = {
+        "status": "ok",
+        "sources": [{"title": title[:TITLE_CAP], "url": link, "source": "Wikipedia"}],
+        "context": text,
+    }
+    return {**found, "answer": text} if answer else found
+
+
+def _wiki_fact(plan: Plan, opener, deadline: float) -> dict | None:
+    """The sentence of the best page that holds the asked attribute, copied not rewritten."""
+    page = _wiki_page(f"{plan.entity} {plan.attr}", plan.entity, opener, deadline)
+    if not page:
         return None
-    sentence = extract_fact(subject, str(summary.get("extract") or ""))
+    sentence = extract_fact(
+        f"{plan.attr} of {plan.entity}",
+        " ".join(str(page.get("extract") or "").split()),
+    )
     if not sentence:
         return None
-    if sentence[-1] not in ".!?":
-        sentence += "."
-    text = sentence + " (Wikipedia)"
-    desktop = (
-        summary.get("content_urls")
-        if isinstance(summary.get("content_urls"), dict)
-        else {}
-    )
-    page = ""
-    if isinstance(desktop.get("desktop"), dict):
-        page = str(desktop["desktop"].get("page") or "")
-    if not page:
-        page = "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
-    label = str(summary.get("title") or title)
-    return {
-        "status": "ok",
-        "sources": [{"title": label[:TITLE_CAP], "url": page, "source": "Wikipedia"}],
-        "context": text,
-        "answer": text,
-    }
+    return _wiki_source(page, sentence.rstrip(".!?") + ". (Wikipedia)", True)
 
 
-def _wiki_topic(topic: str, opener, deadline: float) -> dict | None:
-    """The opening sentences of the Wikipedia page for a topic, to ground a reply.
+def _wiki_topic(plan: Plan, opener, deadline: float) -> dict | None:
+    """The opening sentences of the Wikipedia page for a topic.
 
-    No page, a disambiguation page, or a page that never mentions the topic is
-    a miss, so the model is not handed an article about something else.
+    "What is X" is answered with them as they are. "How" and "why" questions
+    hand them to the model as notes. No page, a disambiguation page, or a page
+    that never mentions the topic is a miss, so the model is not given an
+    article about something else.
     """
-    url = WIKI_URL + "?" + urlencode({"q": topic, "limit": "1"})
-    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
-    pages = json.loads(_decode(body) or "{}").get("pages")
-    key = str((pages[0] if pages else {}).get("key") or "").strip().replace(" ", "_")
-    if not key:
+    topic = plan.entity
+    page = _wiki_page(topic, topic, opener, deadline)
+    if not page:
         return None
-    summary_url = WIKI_SUMMARY + quote(key, safe="()_-:'.")
-    body, _ctype = _fetch(summary_url, opener, _time_left(deadline), PAGE_READ_CAP)
-    page = json.loads(_decode(body) or "{}")
-    title = str(page.get("title") or key).strip()
+    title = str(page.get("title") or page["key"]).strip()
     extract = " ".join(str(page.get("extract") or "").split())
     seen = (title + " " + extract).casefold()
     named = any(w[:4].casefold() in seen for w in topic.split() if len(w) > 3)
     if page.get("type") == "disambiguation" or not extract or not named:
         return None
-    text = f"- {title}: {lead_sentences(extract, TOPIC_CAP)} (Wikipedia)"
-    link = ((page.get("content_urls") or {}).get("desktop") or {}).get("page")
-    link = link or "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
+    if plan.attr != "explain":
+        return _wiki_source(page, lead_sentences(extract, 330) + " (Wikipedia)", True)
+    return _wiki_source(
+        page, f"- {title}: {lead_sentences(extract, TOPIC_CAP)} (Wikipedia)", False
+    )
+
+
+def _answer_types(question: str) -> set[str]:
+    """What kind of value the question word asks for."""
+    first = question.split(" ", 1)[0].casefold()
+    return {
+        "who": {"wikibase-entityid"},
+        "when": {"time"},
+        "how": {"quantity"},
+    }.get(first, set())
+
+
+def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
+    """One property of one entity, both found by Wikidata's own label search.
+
+    The entity is the hit labeled like the subject (else the most widely
+    linked); the property is the first search hit whose label holds the asked
+    word and that the entity has, with a value of the kind the question word
+    asks for. A numeric question may also use a property known by that name
+    (height for elevation).
+    """
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        items, props = pool.map(
+            lambda ask: _wd_search(ask[0], ask[1], opener, deadline),
+            ((plan.entity, "item"), (plan.attr, "property")),
+        )
+    exact = [
+        r
+        for r in items
+        if str(r.get("label") or "").casefold() == plan.entity.casefold()
+    ]
+    pool_ids = [str(r["id"]) for r in exact or items if r.get("id")]
+    if not pool_ids or not props:
+        return None
+    sizes = _sitelinks(pool_ids, opener, deadline) if len(pool_ids) > 1 else {}
+    qid = max(pool_ids, key=lambda i: sizes.get(i, 0))
+    words = name_words(plan.attr)
+    kinds = _answer_types(plan.query)
+
+    def named(row: dict) -> bool:
+        return any(w[:5] in str(row.get("label") or "").casefold() for w in words)
+
+    ranked = sorted(
+        (r for r in props if named(r)),
+        key=lambda r: (
+            str(r.get("label")).casefold() != plan.attr,
+            len(str(r.get("label"))),
+        ),
+    )
+    ranked += [r for r in props if not named(r)] if "quantity" in kinds else []
+    pids = [str(r["id"]) for r in ranked if r.get("id")]
+
+    def claims(pid: str) -> dict:
+        try:
+            # A series (population) is large; its preferred claim is small.
+            body = _claims(qid, pid, opener, deadline, "preferred")
+            return (
+                body if claim_values(body, pid) else _claims(qid, pid, opener, deadline)
+            )
+        except Exception:
+            return {}
+
+    with ThreadPoolExecutor(max_workers=max(1, len(pids))) as pool:
+        bodies = list(pool.map(claims, pids))
+    for pid, body in zip(pids, bodies):
+        values = [v for v in claim_values(body, pid) if not kinds or v["type"] in kinds]
+        if values:
+            break
+    else:
+        return None
+    labels = _labels([qid, pid, *value_refs(values)], opener, deadline)
+    name = labels.get(qid) or plan.entity
+    text = render_attribute(name, labels.get(pid) or plan.attr, values, labels)
+    if not text:
+        return None
+    source = {"title": name[:TITLE_CAP], "url": "https://www.wikidata.org/wiki/" + qid}
     return {
         "status": "ok",
-        "sources": [{"title": title[:TITLE_CAP], "url": link, "source": "Wikipedia"}],
+        "sources": [{**source, "source": "Wikidata"}],
         "context": text,
+        "answer": text,
     }
 
 
@@ -1010,6 +1135,65 @@ def _wikidata(params: dict, opener, deadline: float, cap: int = PAGE_READ_CAP) -
     return data if isinstance(data, dict) else {}
 
 
+def _sitelinks(ids, opener, deadline: float) -> dict[str, int]:
+    """How many wikis carry each entity: the cheapest notability signal."""
+    both = _wikidata(
+        {
+            "action": "wbgetentities",
+            "ids": "|".join(ids),
+            "props": "sitelinks",
+            "format": "json",
+        },
+        opener,
+        deadline,
+        ENTITY_CAP,
+    )
+    entities = both.get("entities") or {}
+    return {qid: len(row.get("sitelinks") or {}) for qid, row in entities.items()}
+
+
+def _labels(ids, opener, deadline: float) -> dict[str, str]:
+    body = _wikidata(
+        {
+            "action": "wbgetentities",
+            "ids": "|".join(dict.fromkeys(ids)),
+            "props": "labels",
+            "languages": "en",
+            "format": "json",
+        },
+        opener,
+        deadline,
+    )
+    rows = body.get("entities") or {}
+    return {
+        qid: str(((row.get("labels") or {}).get("en") or {}).get("value") or "")
+        for qid, row in rows.items()
+    }
+
+
+def _wd_search(term: str, kind: str, opener, deadline: float) -> list[dict]:
+    found = _wikidata(
+        {
+            "action": "wbsearchentities",
+            "search": term,
+            "language": "en",
+            "format": "json",
+            "limit": "5",
+            "type": kind,
+        },
+        opener,
+        deadline,
+    )
+    return [row for row in found.get("search") or [] if isinstance(row, dict)]
+
+
+def _claims(qid: str, prop: str, opener, deadline: float, rank: str = "") -> dict:
+    params = {"action": "wbgetclaims", "entity": qid, "property": prop}
+    if rank:
+        params["rank"] = rank
+    return _wikidata({**params, "format": "json"}, opener, deadline, ENTITY_CAP)
+
+
 def _entity(
     place: str, prop: str, opener, deadline: float
 ) -> tuple[str, dict, str] | None:
@@ -1018,55 +1202,20 @@ def _entity(
     A hit counts when it carries the property (a capital, a coordinate), so a
     language or a band named like the place is skipped. Sitelinks break ties.
     """
-    search = _wikidata(
-        {
-            "action": "wbsearchentities",
-            "search": place,
-            "language": "en",
-            "format": "json",
-            "limit": "5",
-            "type": "item",
-        },
-        opener,
-        deadline,
-    )
-    hits = [row for row in search.get("search") or [] if isinstance(row, dict)]
+    hits = _wd_search(place, "item", opener, deadline)
     ids = [str(row["id"]) for row in hits if row.get("id")]
 
     def claims(qid: str) -> dict:
         try:
-            body = _wikidata(
-                {
-                    "action": "wbgetclaims",
-                    "entity": qid,
-                    "property": prop,
-                    "format": "json",
-                },
-                opener,
-                deadline,
-            )
+            return _claims(qid, prop, opener, deadline)
         except Exception:
             return {}
-        return body
 
     with ThreadPoolExecutor(max_workers=max(1, len(ids))) as pool:
         bodies = dict(zip(ids, pool.map(claims, ids)))
     held = {qid: (body.get("claims") or {}).get(prop) for qid, body in bodies.items()}
-    sizes: dict[str, int] = {}
-    if sum(1 for rows in held.values() if rows) > 1:
-        both = _wikidata(
-            {
-                "action": "wbgetentities",
-                "ids": "|".join(qid for qid, rows in held.items() if rows),
-                "props": "sitelinks",
-                "format": "json",
-            },
-            opener,
-            deadline,
-            SITELINK_CAP,
-        )
-        for qid, entity in (both.get("entities") or {}).items():
-            sizes[qid] = len(entity.get("sitelinks") or {})
+    have = [qid for qid, rows in held.items() if rows]
+    sizes = _sitelinks(have, opener, deadline) if len(have) > 1 else {}
     best = pick_entity(ids, held, sizes)
     if not best:
         return None
@@ -1140,17 +1289,25 @@ def _direct(plan: Plan, opener, limit: int, deadline: float) -> dict | None:
         return _weather(plan.entity, opener, deadline, plan.day)
     if plan.kind == "quote":
         return _priced(plan, opener, limit, deadline)
-    if plan.kind in ("capital", "fact", "topic"):
-        fetch = {"capital": _capital, "fact": _wiki_fact, "topic": _wiki_topic}
+    if plan.kind == "capital":
         try:
-            found = fetch[plan.kind](plan.entity, opener, deadline)
+            return _capital(plan.entity, opener, deadline)
         except Exception:
-            found = (
-                None if plan.kind == "topic" else {**_failed(), "answer": LOOKUP_MISS}
-            )
-        if found is None and plan.kind == "fact":
             return {**_failed(), "answer": LOOKUP_MISS}
-        return found
+    if plan.kind == "fact":
+        for fetch in (_attribute, _wiki_fact):
+            try:
+                found = fetch(plan, opener, deadline)
+            except Exception:
+                found = None
+            if found is not None:
+                return found
+        return None
+    if plan.kind == "topic":
+        try:
+            return _wiki_topic(plan, opener, deadline)
+        except Exception:
+            return None
     return None
 
 
@@ -1166,7 +1323,7 @@ def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
         if cached is not None:
             return cached
     plan = understand(text)
-    budget = STRUCTURED_BUDGET if plan.kind in ("weather", "quote") else TOTAL_BUDGET
+    budget = STRUCTURED_BUDGET if needs_longer_lookup(text) else TOTAL_BUDGET
     deadline = time.monotonic() + budget
     try:
         direct = _direct(plan, opener, count, deadline)

@@ -19,9 +19,43 @@ _QUOTE = re.compile(
     r"\b(?:price|prices|quote|stock|stocks|share|shares|crypto)\b", re.I
 )
 _NEWS = re.compile(r"\b(?:news|headline|headlines)\b", re.I)
-_FACT_OF = re.compile(
-    r"^(?:what|who)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+?\s+of\s+\S.*?)\s*$", re.I
+_HOWMUCH = re.compile(r"^how\s+much\s+(?:is|are|was|does|do|did)\b", re.I)
+_ATTR_OF = re.compile(
+    r"^(?:(?:what|who)\s+(?:is|was|are|were)\s+)?(?:the\s+)?(\w+(?:\s\w+)?)\s+of\s+(?:the\s+)?(\S.*)$",
+    re.I,
 )
+_HOW_ADJ = re.compile(
+    r"^how\s+(tall|high|long|wide|deep|heavy)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+)$",
+    re.I,
+)
+_ADJ_NOUN = {
+    "tall": "height",
+    "high": "height",
+    "long": "length",
+    "wide": "width",
+    "deep": "depth",
+    "heavy": "mass",
+}
+_WHO_DID = re.compile(r"^who\s+(\w{3,}?)(?:ed|d)\s+(?:the\s+)?(.+)$", re.I)
+_WHEN_DID = re.compile(
+    r"^when\s+(?:did|was|were|is)\s+(?:the\s+)?(.+?)\s+"
+    r"(end|ended|start|started|begin|began|founded|established|born|die|died)$",
+    re.I,
+)
+_WHEN_NOUN = {
+    "end": "end time",
+    "ended": "end time",
+    "start": "start time",
+    "started": "start time",
+    "begin": "start time",
+    "began": "start time",
+    "founded": "inception",
+    "established": "inception",
+    "born": "date of birth",
+    "die": "date of death",
+    "died": "date of death",
+}
+_EXPLAIN = re.compile(r"(?:how|why|explain)\b", re.I)
 _WH = re.compile(
     r"(?:what|who|when|where|which|why|how\s+(?:many|much|old|tall|long|far|big|does|do|did)"
     r"|tell\s+me|explain|describe|define|(?:give\s+me\s+)?(?:a\s+|some\s+)?(?:fun\s+|interesting\s+)?facts?)\b",
@@ -47,7 +81,7 @@ _FRAME = frozenset(
     "currently now today tonight tomorrow week this like live right closing".split()
 )
 _QUOTE_FRAME = "price prices quote quotes stock stocks share shares crypto"
-_TOPIC_FRAME = "fun interesting fact facts explain describe define"
+_TOPIC_FRAME = "fun interesting fact facts explain describe define work works"
 _LOOKUP_KINDS = {"weather": "weather", "quote": "quote", "news": "news", "web": "web"}
 
 
@@ -57,6 +91,7 @@ class Plan:
     entity: str  # the place, name, subject, or topic to look up
     query: str  # the line after follow-up resolution
     day: int = 0  # 0 today, 1 tomorrow (weather)
+    attr: str = ""  # fact: the property asked (height, founded); topic: "explain"
 
     @property
     def cache_kind(self) -> str:
@@ -117,21 +152,40 @@ def follow_up(text: str, prior: str) -> str:
     return re.sub(re.escape(slot), lambda _m: new, before, count=1, flags=re.I)
 
 
+def attribute(line: str) -> tuple[str, str] | None:
+    """(subject, property words) when a line asks for one attribute of a thing."""
+    for pattern, noun in (
+        (_HOW_ADJ, lambda m: (m[2], _ADJ_NOUN[m[1].lower()])),
+        (_WHEN_DID, lambda m: (m[1], _WHEN_NOUN[m[2].lower()])),
+        (_WHO_DID, lambda m: (m[2], m[1])),
+        (_ATTR_OF, lambda m: (m[2], m[1])),
+    ):
+        match = pattern.match(line)
+        if match:
+            subject, attr = noun(match)
+            subject = _clean(subject)
+            if subject and len(subject) <= 60 and len(subject.split()) <= 8:
+                return subject, attr.lower()
+    return None
+
+
 def _classify(text: str, query: str) -> Plan:
     query = query or text
     line = _clean(query)
     if _WEATHER.search(query) and not _CASUAL.search(query):
         place = rest(re.sub(r"[?!.]+", " ", query), "weather forecast") or "Fremont"
         return Plan("weather", place, query, 1 if "tomorrow" in query.lower() else 0)
-    if _QUOTE.search(query) and rest(query, _QUOTE_FRAME):
+    asks_price = _QUOTE.search(query) or (
+        _HOWMUCH.match(query) and not _TASK.search(query)
+    )
+    if asks_price and rest(query, _QUOTE_FRAME):
         return Plan("quote", rest(query, _QUOTE_FRAME), query)
     if line and len(line) <= 80 and not news_query(line):
         if _capital(line) and len(line.split()) <= 8:
             return Plan("capital", _capital(line), query)
-        match = _FACT_OF.match(line)
-        subject = _clean(match[1]) if match else ""
-        if subject and len(subject) <= 60 and len(subject.split()) <= 8:
-            return Plan("fact", subject, query)
+        found = None if _TASK.search(line) else attribute(line)
+        if found:
+            return Plan("fact", found[0], query, attr=found[1])
     topic = rest(line, _TOPIC_FRAME)
     blocked = _TASK.search(line) or _WEATHER.search(line) or _QUOTE.search(line)
     if (
@@ -141,7 +195,9 @@ def _classify(text: str, query: str) -> Plan:
         and not news_query(line)
         and any(len(w) > 2 for w in topic.split())
     ):
-        return Plan("topic", topic, query)
+        return Plan(
+            "topic", topic, query, attr="explain" if _EXPLAIN.match(line) else ""
+        )
     return Plan("news" if news_query(line) else "web", "", query)
 
 

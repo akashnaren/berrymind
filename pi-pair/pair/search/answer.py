@@ -17,8 +17,10 @@ from zoneinfo import ZoneInfo
 from pair.search.plan import news_query, understand
 
 NEWS_PREDICT = 120
-_QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY"})
-FACT_PREDICT = 104
+_QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY", "INDEX"})
+MIN_SCORE = 20000
+SETTLED_POPULATION = 100000
+FACT_PREDICT = 110
 NO_FACT = "I couldn't find reliable information on that. Try other wording?"
 NOTE_SNIPPET = 160
 IDENTITY = (
@@ -74,7 +76,7 @@ def lead_sentences(text: str, cap: int) -> str:
 
 def needs_longer_lookup(query: str) -> bool:
     """Weather and quotes do two fetches. News and chat stay on the 4s budget."""
-    return understand(query).kind in ("weather", "quote")
+    return understand(query).kind in ("weather", "quote", "capital", "fact")
 
 
 def direct_miss(query: str) -> str:
@@ -105,31 +107,48 @@ def identity_line(prompt: str) -> str:
     return ""
 
 
+def name_words(text) -> list[str]:
+    return re.findall(r"[a-z0-9&]+", str(text or "").casefold())
+
+
 def pick_symbol(payload, ask: str) -> str:
-    """First tradable hit that is the ticker itself or whose name holds the asked name."""
+    """A tradable hit Yahoo ranks well that is the ticker as typed, or whose name is the asked name.
+
+    A ticker that merely spells a common word (MILK, EGGS) is not a match: the
+    name has to hold every asked word and be mostly those words.
+    """
     rows = payload.get("quotes") if isinstance(payload, dict) else None
-    words = ask.casefold().split()
+    words = set(name_words(ask))
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict) or row.get("quoteType") not in _QUOTE_KINDS:
             continue
+        if (row.get("score") or 0) < MIN_SCORE:
+            continue
         symbol = str(row.get("symbol") or "")
-        name = f"{row.get('shortname', '')} {row.get('longname', '')}".casefold()
-        if symbol and (symbol.casefold() == ask.casefold() or words[0] in name):
+        if symbol and ask.isupper() and symbol == ask:
             return symbol
+        for name in (row.get("shortname"), row.get("longname")):
+            held = name_words(name)
+            if symbol and words and words <= set(held) and 2 * len(words) >= len(held):
+                return symbol
     return ""
 
 
 def pick_place(results, asked: str) -> dict | None:
-    """US match first, then the most populous. Bare Fremont is Fremont, California."""
+    """Settlements first, then US, then the most populous. Bare Fremont is Fremont, California."""
     rows = [
         row
         for row in results or []
         if isinstance(row, dict) and row.get("latitude") is not None
     ]
-    if not rows:
-        return None
+    towns = [r for r in rows if str(r.get("feature_code") or "").startswith("PPL")]
+    rows = towns or rows
     us = [row for row in rows if str(row.get("country_code") or "").upper() == "US"]
-    return max(us or rows, key=lambda row: row.get("population") or 0)
+    return max(us or rows, key=lambda row: row.get("population") or 0, default=None)
+
+
+def settled(place) -> bool:
+    return bool(place) and (place.get("population") or 0) >= SETTLED_POPULATION
 
 
 def condition_words(code) -> str:
@@ -516,6 +535,95 @@ def extract_fact(subject: str, extract: str) -> str:
             best_key = key
             best = text
     return best
+
+
+def claim_values(claims, prop: str, limit: int = 3) -> list[dict]:
+    """The datavalues of a wbgetclaims body: preferred rank first, the latest dated one for a series."""
+    rows = claims.get("claims", {}).get(prop) if isinstance(claims, dict) else None
+    live = [
+        c for c in rows or [] if isinstance(c, dict) and c.get("rank") != "deprecated"
+    ]
+    best = [c for c in live if c.get("rank") == "preferred"] or live
+
+    def dated(claim) -> str:
+        try:
+            return claim["qualifiers"]["P585"][0]["datavalue"]["value"]["time"]
+        except (KeyError, IndexError, TypeError):
+            return ""
+
+    best = sorted(best, key=dated, reverse=True) if any(map(dated, best)) else best
+    values = []
+    for claim in best[:limit]:
+        try:
+            snak = claim["mainsnak"]["datavalue"]
+            values.append({"type": snak["type"], "value": snak["value"]})
+        except (KeyError, TypeError):
+            continue
+    if values and values[0]["type"] != "wikibase-entityid":
+        return values[:1]
+    return values
+
+
+def value_refs(values) -> list[str]:
+    """Entity ids a rendered value needs a label for: item values and quantity units."""
+    out = []
+    for item in values:
+        value = item["value"]
+        if item["type"] == "wikibase-entityid":
+            out.append(str(value.get("id") or ""))
+        elif item["type"] == "quantity":
+            out.append(str(value.get("unit") or "").rsplit("/", 1)[-1])
+    return [q for q in out if q.startswith("Q")]
+
+
+def _number(amount) -> str:
+    number = float(amount)
+    if number == int(number):
+        return f"{int(number):,}"
+    return f"{number:,.2f}".rstrip("0").rstrip(".")
+
+
+def _moment(value: dict) -> str:
+    stamp = str(value.get("time") or "")
+    year, _, rest = stamp.lstrip("+-").partition("-")
+    era = " BCE" if stamp.startswith("-") else ""
+    precision = int(value.get("precision") or 9)
+    month, day = int(rest[:2] or 1), int(rest[3:5] or 1)
+    year = str(int(year))
+    if precision >= 11 and month and day:
+        return f"{day} {_MONTHS_LONG[month - 1]} {year}{era}"
+    if precision == 10 and month:
+        return f"{_MONTHS_LONG[month - 1]} {year}{era}"
+    return year + era
+
+
+_MONTHS_LONG = (
+    "January February March April May June July August September October "
+    "November December"
+).split()
+
+
+def render_value(item: dict, labels: dict) -> str:
+    value = item["value"]
+    if item["type"] == "wikibase-entityid":
+        return labels.get(str(value.get("id") or ""), "")
+    if item["type"] == "quantity":
+        unit = labels.get(str(value.get("unit") or "").rsplit("/", 1)[-1], "")
+        return f"{_number(value['amount'])} {unit}".strip()
+    if item["type"] == "time":
+        return _moment(value)
+    if item["type"] == "string":
+        return str(value)
+    if item["type"] == "monolingualtext":
+        return str(value.get("text") or "")
+    return ""
+
+
+def render_attribute(subject: str, prop: str, values, labels: dict) -> str:
+    shown = [t for t in (render_value(v, labels) for v in values) if t]
+    if not (subject and prop and shown):
+        return ""
+    return f"{subject} - {prop}: {', '.join(shown)}. (Wikidata)"
 
 
 def quote_miss(sources) -> str:

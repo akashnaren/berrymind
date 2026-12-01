@@ -97,7 +97,7 @@ class SearchParse(unittest.TestCase):
                 return _Resp(PAGE)
             raise AssertionError(url)
 
-        result = lookup_web("how tall is the bench", opener=opener)
+        result = lookup_web("tall bench review", opener=opener)
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["sources"][0]["title"], "Bench note")
         self.assertEqual(result["sources"][0]["url"], "https://example.com/bench")
