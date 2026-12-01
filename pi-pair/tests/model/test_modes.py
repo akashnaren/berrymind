@@ -422,7 +422,7 @@ class ModeHttp(unittest.TestCase):
                     "messages": [
                         {
                             "role": "user",
-                            "content": "Explain why this needs Pro " + level,
+                            "content": "Show why this needs Pro " + level,
                         }
                     ],
                     "think": level,
@@ -468,7 +468,7 @@ class ModeHttp(unittest.TestCase):
                         "messages": [
                             {
                                 "role": "user",
-                                "content": "Explain why the level is " + label,
+                                "content": "Show why the level is " + label,
                             }
                         ],
                         "think": level,

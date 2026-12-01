@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from pair.core.errors import friendly_error
 from pair.model.knobs import attachment_limit, inference_knobs, search_note_limit
 from pair.model.modes import PRO
+from pair.search.answer import news_query
 from pair.turn.calc import notes_for
 
 ATTACH_MARK = "\n\n---\n"
@@ -84,6 +85,47 @@ EFFORT_HINT = {
     "medium": "Give a moderate amount of detail.",
     "high": "Give a longer step-by-step answer. Thinking mode stays off.",
 }
+EXPLAIN_HINT = "Answer in three to five sentences."
+EXPLAIN_PREDICT = 128
+_EXPLAIN_HEADS = (
+    "explain ",
+    "describe ",
+    "define ",
+    "tell me about ",
+    "what is ",
+    "what's ",
+    "what are ",
+    "how does ",
+    "why is ",
+    "why do ",
+)
+_EXPLAIN_LONG = re.compile(
+    r"\b(?:in detail|step[- ]by[- ]step|essay|thorough|list every|top\s+\d+)\b",
+    re.I,
+)
+
+
+def concise_explanation(prompt: str, effort: str = "") -> bool:
+    """A general explanation at Low or Medium. High, news, and arithmetic stay."""
+    if (effort or "").strip().lower() not in {"low", "medium"}:
+        return False
+    question = " ".join((user_question(prompt) or "").split()).strip("?!.,;:\"'")
+    if not question or _EXPLAIN_LONG.search(question) or news_query(question):
+        return False
+    if notes_for(question):
+        return False
+    return question.lower().startswith(_EXPLAIN_HEADS)
+
+
+def explanation_limit(prompt: str, max_tokens, effort: str = "") -> int:
+    try:
+        cap = int(max_tokens)
+    except (TypeError, ValueError):
+        return max_tokens
+    if not concise_explanation(prompt, effort):
+        return cap
+    return min(cap, EXPLAIN_PREDICT)
+
 
 FLOW_HINT = (
     "The user wants a flowchart or diagram. Reply with one ```mermaid fence and at most one short sentence. "
@@ -758,7 +800,14 @@ def shape_messages(
     rows = [rows[0], *stable, *sample_turns(), *rows[1:]]
     calc = notes_for(user_question(prompt)) or ""
     combined = "\n".join(part for part in (calc, (notes or "").strip()) if part)
-    tail = tail_note(effort, combined, hints)
+    note_effort = effort
+    note_hints = hints
+    if concise_explanation(prompt, effort):
+        note_effort = ""
+        note_hints = "\n\n".join(
+            part for part in (EXPLAIN_HINT, (hints or "").strip()) if part
+        )
+    tail = tail_note(note_effort, combined, note_hints)
     rows = add_notes(rows, tail)
     own_count = len(stable)
     folded_tail = bool(tail)

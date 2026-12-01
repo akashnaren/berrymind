@@ -908,7 +908,7 @@ class PairHttp(unittest.TestCase):
                 {
                     "model": "qwen3:0.6b",
                     "messages": [
-                        {"role": "user", "content": "Explain why the level is " + level}
+                        {"role": "user", "content": "Show why the level is " + level}
                     ],
                     "stream": False,
                     "think": level,

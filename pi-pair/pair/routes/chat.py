@@ -35,6 +35,7 @@ from pair.turn.search_ask import should_lookup, web_search_request
 from pair.turn.shape import (
     GROUNDED_RULE,
     NO_RESULTS_RULE,
+    explanation_limit,
     shape_messages,
     structure_hint,
     turns_for_memory,
@@ -483,6 +484,8 @@ class ChatRoutes:
         temperature, max_tokens = _apply_model_sample(
             self, model, temperature, max_tokens
         )
+        if not getattr(self, "_keep_caller_max_tokens", False):
+            max_tokens = explanation_limit(prompt, max_tokens, think_name)
         self._answer_cap = int(max_tokens or 0)
         prior_turn = (
             sum(
