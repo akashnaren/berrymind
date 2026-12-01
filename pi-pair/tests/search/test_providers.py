@@ -39,7 +39,13 @@ def opener(request, timeout=None):
     url = urlparse(request.full_url)
     query = parse_qs(url.query)
     if "geocoding-api" in url.netloc:
-        found = {"latitude": 1, "longitude": 2, "name": "Oakland", "population": 4e5}
+        found = {
+            "latitude": 1,
+            "longitude": 2,
+            "name": "Oakland",
+            "population": 4e5,
+            "timezone": "America/Los_Angeles",
+        }
         body = {"results": [{**found, "feature_code": "PPLA2", "country_code": "US"}]}
     elif "api.open-meteo.com" in url.netloc:
         body = {
@@ -61,6 +67,13 @@ def opener(request, timeout=None):
             "exchangeTimezoneName": "UTC",
         }
         body = {"chart": {"result": [{"meta": meta}]}}
+    elif url.path.endswith("/v1/currencies"):
+        body = {"USD": "United States Dollar", "EUR": "Euro", "JPY": "Japanese Yen"}
+    elif url.path.endswith("/v1/latest"):
+        body = {"date": "2026-01-02", "rates": {query["symbols"][0]: 2.0}}
+    elif "nominatim" in url.netloc:
+        hit = {"lat": "35.5", "lon": "-120.25", "display_name": "Quibland, Earth"}
+        body = [hit]
     elif url.path.endswith("/rest.php/v1/search/page"):
         body = {"pages": [{"key": "Quib", "title": "Quib"}]}
     elif "/api/rest_v1/page/summary/" in url.path:
@@ -106,14 +119,21 @@ class Fetchers(unittest.TestCase):
         self.addCleanup(setattr, lookup, "_resolve", previous)
 
     def test_each_provider_answers_from_its_own_source(self):
+        providers._CURRENCIES.update(at=-1e9, names={})
+        providers._NOMINATIM["at"] = 0.0
         for prompt, start in (
             ("weather in Oakland", "Oakland"),
             ("Zorp stock price", "ZRPC is $10"),
             ("raspberry pi news", "- "),
+            ("convert 100 usd to eur", "100 USD = 2.00 EUR"),
+            ("5 miles to km", "5 mi = 8.04672 km"),
+            ("what time is it in Oakland", "It is"),
+            ("where is Quibland", "Quibland: 35.5000°N, 120.2500°W"),
         ):
             with self.subTest(prompt):
                 found = lookup_web(prompt, opener=opener)
-                self.assertTrue(found["answer"].startswith(start), found["answer"])
+                said = found.get("answer") or found["context"]
+                self.assertIn(start, said)
 
     def test_a_wikipedia_lead_is_a_source_beside_the_web_results(self):
         found = lookup_web("tell me about the Quib", opener=opener)

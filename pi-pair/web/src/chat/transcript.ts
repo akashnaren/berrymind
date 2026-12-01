@@ -5,6 +5,7 @@ import { TURNS_KEY, ui } from "../core/state";
 import type { SearchInfo, StageName, Turn } from "../core/types";
 import { turns } from "../main";
 import { cardsFrom } from "../render/images";
+import { rowsFrom } from "../render/list";
 import { hideEmpty, setBodyContent, showSearch, thoughtPanel, thumbIcon } from "../ui/panels";
 import { sendText } from "./send";
 import { stageText, visibleReply } from "./text";
@@ -133,6 +134,7 @@ export function persistTurns(): void {
     thought: item.thought || "",
     thoughtSeconds: item.thoughtSeconds || 0,
     images: item.images || null,
+    list: item.list || null,
     stopped: Boolean(item.stopped),
     attachment: item.attachment || null,
   }));
@@ -168,7 +170,10 @@ export function restoreTurns(): void {
         thoughtSeconds: typeof item.thoughtSeconds === "number" ? item.thoughtSeconds : 0,
         stopped: item.stopped === true,
       };
-      if (item.role === "assistant") turn.images = cardsFrom(item.images) ?? [];
+      if (item.role === "assistant") {
+        turn.images = cardsFrom(item.images) ?? [];
+        turn.list = rowsFrom(item.list);
+      }
       if (item.attachment && typeof item.attachment === "object") {
         const card = item.attachment as DocCard;
         if (typeof card.name === "string" && typeof card.route === "string") turn.attachment = card;

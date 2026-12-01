@@ -22,8 +22,11 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import dataclass
+from datetime import datetime
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
 
+from pair.search import units
 from pair.search.answer import (
     lead_sentences,
     news_answer,
@@ -58,6 +61,8 @@ HEDGE_S = 1.5
 TOPIC_CAP = 520
 WEATHER_TTL = 600.0
 NEWS_URL = "https://news.google.com/rss/search"
+FRANKFURTER = "https://api.frankfurter.dev/v1"
+NOMINATIM = "https://nominatim.openstreetmap.org/search"
 WIKI_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
 WIKI_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -76,6 +81,15 @@ _QUOTE = re.compile(
     r"\b(?:price|prices|quote|stock|stocks|share|shares|crypto)\b", re.I
 )
 _NEWS = re.compile(r"\b(?:news|headline|headlines)\b", re.I)
+_MONEY = re.compile(r"\b(?:exchange rate|exchange|currency|convert|worth in)\b", re.I)
+_TIME = re.compile(r"\btime\s+(?:is it\s+)?in\b|\bwhat time is it\b", re.I)
+_WHERE = re.compile(
+    r"\b(?:where(?:'s| is)|coordinates|latitude|longitude|address)\s+(?:of\s+|for\s+)?(?:the\s+)?",
+    re.I,
+)
+_DOLLAR = "USD"
+_CURRENCIES: dict = {"at": -1e9, "names": {}}
+_NOMINATIM = {"at": 0.0}
 # Words that frame a question without naming what it is about.
 _FRAME = frozenset(
     "what whats what's which who is are was were the a an of for in at on to be "
@@ -94,6 +108,9 @@ class Provider:
     final: bool = False  # live or listed: nothing on a page can confirm it
     miss: str = ""  # what to say when a final provider found nothing
     ttl: float | None = None  # how long its answer may be cached
+    # Optional: the one named thing, exactly, with an `image` and a `note` when
+    # it has them. List cards ask every provider that has one.
+    lookup: Callable[[str, object, float], dict | None] | None = None
 
 
 def _rest(text: str) -> str:
@@ -299,7 +316,8 @@ def _wiki_page(name: str, opener, deadline: float) -> dict | None:
     extract = " ".join(str(page.get("extract") or "").split())
     if page.get("type") == "disambiguation" or not extract or not same:
         return None
-    return {
+    thumb = page.get("thumbnail") or {}
+    found = {
         "status": "ok",
         "sources": [
             {
@@ -312,11 +330,145 @@ def _wiki_page(name: str, opener, deadline: float) -> dict | None:
             }
         ],
         "context": f"- {title}: {lead_sentences(extract, TOPIC_CAP)} (Wikipedia)",
+        "note": str(page.get("description") or lead_sentences(extract, 90)),
     }
+    if thumb.get("source"):
+        found["image"] = {
+            "url": thumb["source"],
+            "width": thumb.get("width"),
+            "height": thumb.get("height"),
+        }
+    return found
 
 
 def _wikipedia(query: str, opener, deadline: float) -> dict | None:
     return _wiki_page(_entity(query), opener, deadline)
+
+
+def _currency_codes(opener, deadline: float) -> dict[str, str]:
+    """ISO code -> name from the ECB set Frankfurter serves. Cached for a day."""
+    now = time.monotonic()
+    if _CURRENCIES["at"] + 86400 < now:
+        body, _ctype = _fetch(
+            FRANKFURTER + "/currencies", opener, _time_left(deadline), PAGE_READ_CAP
+        )
+        _CURRENCIES.update(at=now, names=json.loads(_decode(body) or "{}"))
+    return _CURRENCIES["names"]
+
+
+def _currencies_in(query: str, names: dict[str, str]) -> list[str]:
+    """Codes the line names, in order: a code as typed, a name, or a name word."""
+    found: list[str] = []
+    for word in re.findall(r"[A-Za-z]+", query):
+        hits = [c for c in names if c.lower() == word.lower()]
+        if not hits and len(word) >= 3:
+            stem = word.lower().removesuffix("s")
+            hits = [c for c, n in names.items() if stem in n.lower().split()]
+        if len(hits) > 1:
+            hits = [h for h in hits if h == _DOLLAR] if word.lower() == "dollar" else []
+        if hits and hits[0] not in found:
+            found.append(hits[0])
+    return found
+
+
+def _money(query: str) -> float:
+    """Confidence that the line asks to convert money. Once the currency names
+    are loaded, two of them and an amount or a cue say so; before that the cue alone."""
+    cue = _MONEY.search(query) is not None
+    names = _CURRENCIES["names"]
+    if not names:
+        return 0.6 if cue else 0.0
+    pair = _currencies_in(query, names)
+    return 0.9 if len(pair) >= 2 and (cue or re.search(r"\d", query)) else 0.0
+
+
+def _exchange(query: str, opener, deadline: float) -> dict | None:
+    """Frankfurter (ECB reference rates): "100 usd in eur", "euro to yen"."""
+    names = _currency_codes(opener, deadline)
+    pair = _currencies_in(query, names)
+    if len(pair) < 2:
+        return None
+    given = re.search(r"\d[\d,]*(?:\.\d+)?", query)
+    amount = float(given[0].replace(",", "")) if given else 1.0
+    url = (
+        FRANKFURTER
+        + "/latest?"
+        + urlencode({"amount": f"{amount:g}", "base": pair[0], "symbols": pair[1]})
+    )
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    data = json.loads(_decode(body) or "{}")
+    got = (data.get("rates") or {}).get(pair[1])
+    if got is None:
+        return None
+    shown = f"{got:,.2f}" if got >= 1 else f"{got:.4g}"
+    text = f"{amount:g} {pair[0]} = {shown} {pair[1]} (ECB rate, {data.get('date')})"
+    source = {
+        "title": "Frankfurter",
+        "url": "https://frankfurter.dev/",
+        "source": "ECB",
+    }
+    return {"status": "ok", "sources": [source], "context": text, "answer": text}
+
+
+def _clock(query: str, opener, deadline: float) -> dict | None:
+    """The local time in the place after "in", from the geocoder's timezone."""
+    place = _rest(re.split(r"\bin\b", query, maxsplit=1, flags=re.I)[-1]) or ""
+    rows = [r for r in _geocode(place, opener, deadline) if r.get("timezone")]
+    picked = pick_place(rows, place) if rows else None
+    if not picked:
+        return None
+    now = datetime.now(ZoneInfo(picked["timezone"]))
+    text = (
+        f"It is {now:%-I:%M %p} on {now:%A, %b %-d} in {picked.get('name', place)}"
+        f" ({picked['timezone']})."
+    )
+    source = {
+        "title": picked.get("name", place),
+        "url": "https://open-meteo.com/",
+        "source": "Open-Meteo",
+    }
+    return {"status": "ok", "sources": [source], "context": text, "answer": text}
+
+
+_nominatim = threading.Lock()
+
+
+def _located(query: str, opener, deadline: float) -> dict | None:
+    """OpenStreetMap Nominatim: one search a second at most, per its usage policy."""
+    place = re.sub(_WHERE, "", query).strip(" ?.!") or query
+    with _nominatim:
+        wait_s = _NOMINATIM["at"] + 1.1 - time.monotonic()
+        if wait_s > 0:
+            time.sleep(min(wait_s, 1.2))
+        _NOMINATIM["at"] = time.monotonic()
+        url = (
+            NOMINATIM
+            + "?"
+            + urlencode(
+                {"q": place, "format": "jsonv2", "limit": "1", "accept-language": "en"}
+            )
+        )
+        body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    rows = json.loads(_decode(body) or "[]")
+    if not rows:
+        return None
+    hit = rows[0]
+    lat, lon = float(hit["lat"]), float(hit["lon"])
+    name = str(hit.get("display_name") or place)
+    text = f"{name.split(',')[0]}: {abs(lat):.4f}°{'N' if lat >= 0 else 'S'}, {abs(lon):.4f}°{'E' if lon >= 0 else 'W'} (OpenStreetMap)"
+    link = f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=15/{lat}/{lon}"
+    source = {"title": name[:TITLE_CAP], "url": link, "source": "OpenStreetMap"}
+    return {"status": "ok", "sources": [source], "context": text}
+
+
+def _converted(query: str, opener, deadline: float) -> dict | None:
+    text = units.convert(query)
+    source = {"title": "Unit conversion", "url": "", "source": "local"}
+    return (
+        {"status": "ok", "sources": [source], "context": text, "answer": text}
+        if text
+        else None
+    )
 
 
 REGISTRY: tuple[Provider, ...] = (
@@ -338,7 +490,38 @@ REGISTRY: tuple[Provider, ...] = (
         miss=QUOTE_MISS,
     ),
     Provider("news", lambda q: 0.9 if _NEWS.search(q) else 0.0, _headlines, final=True),
-    Provider("wikipedia", lambda q: 0.7 if _entity(q) else 0.0, _wikipedia),
+    Provider(
+        "wikipedia",
+        lambda q: 0.7 if _entity(q) else 0.0,
+        _wikipedia,
+        lookup=_wiki_page,
+    ),
+    Provider(
+        "currency",
+        _money,
+        _exchange,
+        final=True,
+        ttl=3600.0,
+    ),
+    Provider(
+        "units",
+        lambda q: 0.9 if units.asks(q) else 0.0,
+        _converted,
+        timeout=0.5,
+        final=True,
+    ),
+    Provider(
+        "time",
+        lambda q: 0.9 if _TIME.search(q) else 0.0,
+        _clock,
+        final=True,
+    ),
+    Provider(
+        "places",
+        lambda q: 0.8 if _WHERE.search(q) else 0.0,
+        _located,
+        timeout=3.0,
+    ),
 )
 
 
@@ -423,12 +606,17 @@ _WARM_URLS = (
 
 
 def prewarm_sessions() -> None:
-    """Open the two Open-Meteo TLS sessions before a question spends the budget."""
+    """Open the two Open-Meteo TLS sessions and load the currency names before a
+    question spends the budget."""
     for url in _WARM_URLS:
         try:
             _session_get(url, 12.0, 8000)
         except Exception:
             continue
+    try:
+        _currency_codes(None, time.monotonic() + 8)
+    except Exception:
+        pass
 
 
 def start_search_warm() -> None:

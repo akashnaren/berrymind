@@ -542,21 +542,31 @@ def _plain(text: str) -> str:
     return "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
 
 
-def items(answer: str) -> list[str]:
-    """The things a reply listed, in order: bullet lines, else a comma list
-    after a colon."""
+def entries(answer: str) -> list[tuple[str, str]]:
+    """(name, note) for each thing a reply listed, in order: bullet lines, else a
+    comma list after a colon. The note is what follows the name on its line."""
     text = answer or ""
     rows = [m[1] for line in text.splitlines() if (m := _BULLET.match(line))]
     if not rows and ":" in text:
         rows = _SERIES.split(text.split(":", 1)[1].split("\n", 1)[0])
         rows = rows if len(rows) > 1 else []
-    found = []
+    found: list[tuple[str, str]] = []
     for row in rows:
-        name = _ITEM_TAIL.split(row.replace("*", "").replace("_", ""), 1)[0]
-        name = name.strip(" \"'\u201c\u201d.,")
-        if name and name not in found:
-            found.append(name)
+        plain = row.replace("*", "").replace("_", "")
+        name = _ITEM_TAIL.split(plain, 1)[0].strip(" \"'\u201c\u201d.,")
+        if not name or any(name == have for have, _ in found):
+            continue
+        note = plain.split(name, 1)[-1] if name in plain else ""
+        note = re.sub(
+            r"^[^()]{0,40}\)\s*[\u2013\u2014:-]\s*", "", note.lstrip(" \"'\u201d(")
+        )
+        note = note.strip(" ()\u2013\u2014:-\"'\u201d")
+        found.append((name, lead_sentences(note, 140) if note else ""))
     return found
+
+
+def items(answer: str) -> list[str]:
+    return [name for name, _note in entries(answer)]
 
 
 def noted_items(reply: str, notes: str, titles=()) -> str:

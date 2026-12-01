@@ -204,7 +204,12 @@ function sourceRows(raw: unknown): { title: string; url: string }[] {
   return rows;
 }
 
-export async function fetchImages(input: ImageRequest): Promise<ImageCard[]> {
+export interface ImagePayload {
+  cards: ImageCard[];
+  list: unknown;
+}
+
+export async function fetchImages(input: ImageRequest): Promise<ImagePayload> {
   try {
     const response = await fetch("/v1/images", {
       method: "POST",
@@ -220,11 +225,11 @@ export async function fetchImages(input: ImageRequest): Promise<ImageCard[]> {
       signal: input.signal,
       cache: "no-store",
     });
-    if (!response.ok) return [];
-    const payload = (await response.json()) as { pi_images?: unknown };
-    return cardsFrom(payload?.pi_images);
+    if (!response.ok) return { cards: [], list: null };
+    const payload = (await response.json()) as { pi_images?: unknown; pi_list?: unknown };
+    return { cards: cardsFrom(payload?.pi_images), list: payload?.pi_list };
   } catch {
-    return [];
+    return { cards: [], list: null };
   }
 }
 
