@@ -14,6 +14,7 @@ from pair.search.answer import (
     FORECAST_MISS,
     IDENTITY,
     LOOKUP_MISS,
+    NO_FACT,
     STRUCTURED_BUDGET,
     capital_qid,
     direct_miss,
@@ -23,6 +24,7 @@ from pair.search.answer import (
     keep_direct_miss,
     news_answer,
     news_token_cap,
+    noted_items,
     pack_results,
     pick_place,
     quote_miss,
@@ -655,3 +657,47 @@ class DirectAnswers(unittest.TestCase):
             search._session_get = real_get
             search._resolve = previous
             search._WEB_CACHE.clear()
+
+
+class NotedItems(unittest.TestCase):
+    NOTES = "Page 1: Claude Monet; \u00c9douard Manet; Edgar Degas; Login"
+
+    def test_a_list_keeps_distinct_items_the_notes_name(self):
+        for reply, expected in (
+            (
+                "- Claude Monet\n- Edouard Manet - fog\n- Claude Monet\n- Pablo Picasso",
+                "- Claude Monet\n- Edouard Manet",
+            ),
+            (
+                "Painters: Edgar Degas, Claude Monet, Van Gogh",
+                "- Edgar Degas\n- Claude Monet",
+            ),
+            ("- Claude Monet\n- Pablo Picasso", NO_FACT),
+            ("- Pablo Picasso\n- Salvador Dali", NO_FACT),
+        ):
+            with self.subTest(reply):
+                self.assertEqual(noted_items(reply, self.NOTES), expected)
+
+    def test_a_page_title_is_not_an_item(self):
+        notes = self.NOTES + "; The Best Painters Of All Time"
+        reply = "- The Best Painters Of All Time\n- Edgar Degas\n- Claude Monet"
+        self.assertEqual(
+            noted_items(reply, notes, ["The Best Painters Of All Time - Blog"]),
+            "- Edgar Degas\n- Claude Monet",
+        )
+
+    def test_a_reply_the_notes_cannot_back_is_a_miss_not_source_titles(self):
+        note = {
+            "status": "ok",
+            "sources": [{"title": "Five painters", "url": "https://example.com/p"}],
+            "prompt_note": self.NOTES,
+        }
+        self.assertEqual(ground_reply("It fell in 1989.", note, news=False), NO_FACT)
+        self.assertIn(
+            "Five painters", ground_reply("It fell in 1989.", note, news=True)
+        )
+        self.assertTrue(
+            ground_reply("- Claude Monet\n- Edgar Degas", note, news=False).startswith(
+                "- Claude Monet\n- Edgar Degas"
+            )
+        )

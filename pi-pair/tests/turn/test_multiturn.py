@@ -126,7 +126,7 @@ FRANCE = (
     ("Hello", "smalltalk", "Hi!", None),
     ("How are you", "smalltalk", "Doing well", None),
     ("Tell me a fun fact about owls", "grounded", "270 degrees", None),
-    ("Tell me about the zzyzx quark", "unfound", NO_FACT, None),
+    ("Tell me about the Zzyzx Quark", "unfound", NO_FACT, None),
 )
 WEATHER_THEN_THANKS = (
     ("weather in Fremont today", "structured", "Fremont", None),

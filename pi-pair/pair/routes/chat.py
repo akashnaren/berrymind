@@ -29,7 +29,6 @@ from pair.routes.status import _claim_wait, listed_chat_models
 from pair.search.answer import (
     identity_line,
     settle_search,
-    topic_note,
 )
 from pair.turn.abilities import tail_hints
 from pair.turn.intent import CHAT, decide
@@ -210,8 +209,11 @@ class ChatRoutes:
         """The prompt the model sees. Small talk gets only its own line."""
         if self._smalltalk:
             return smalltalk_messages(prompt)
-        if topic_note(search_note):
-            return grounded_messages(prompt, search_note.get("prompt_note") or "")
+        if self._searched:
+            # Earlier turns are not a source of world facts for a lookup.
+            return grounded_messages(
+                self._search_query or prompt, _prompt_note(search_note)
+            )
         return shape_messages(
             rows,
             prompt,
@@ -488,11 +490,17 @@ class ChatRoutes:
             if isinstance(message, dict) and message.get("role", "user") == "user"
         ]
         prior_turn = len(asked) > 1
+        said = [
+            message_text(message.get("content"))
+            for message in messages
+            if isinstance(message, dict) and message.get("role") == "assistant"
+        ]
         decision = decide(
             prompt,
             forced=force_search,
             prior=prior_turn,
             before=asked[-2] if prior_turn else "",
+            answer=said[-1] if said else "",
         )
         do_search = self._arm_search(decision, force_search, mesh)
         temperature = _cap_temperature(temperature, do_search)

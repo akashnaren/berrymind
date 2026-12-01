@@ -13,7 +13,7 @@ from pair.model.modes import mode_table
 from pair.routes.base import safe_write
 from pair.search.answer import DIRECT_BUDGET_S, keep_direct_miss, needs_longer_lookup
 from pair.search.lookup import lookup_web
-from pair.turn.shape import search_result_text
+from pair.turn.shape import page_notes, search_result_text
 
 FLASH_SOURCE_CAP = 3
 PRO_SOURCE_CAP = 8
@@ -118,7 +118,8 @@ def _with_search(
             row["date"] = date[:40]
         sources.append(row)
     full = str(found.get("context") or "").strip()
-    shown = search_result_text(full, search_note_limit())
+    limit = search_note_limit()
+    shown = page_notes(search_result_text(full, len(full)), limit) if limit > 0 else ""
     note = {"status": status, "sources": sources, "context": full}
     answer = str(found.get("answer") or "").strip()
     if answer:

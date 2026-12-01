@@ -9,6 +9,7 @@ from urllib.error import URLError
 
 import pair.search.lookup as search
 from pair.search.html_text import (
+    page_headings,
     parse_ddg_page,
     parse_hn_search,
     parse_news_rss,
@@ -715,3 +716,37 @@ class FeedParsers(unittest.TestCase):
                     self.assertGreaterEqual(len(hosts), 2, query)
         finally:
             search._resolve = previous
+
+
+class PageReads(unittest.TestCase):
+    LIST_PAGE = (
+        "<html><body><h1>Five painters</h1><h2>1. Claude Monet</h2>"
+        "<h2>2. Edgar Degas</h2><script><h2>hidden</h2></script>"
+        "<h3>Login</h3><p>text</p></body></html>"
+    )
+
+    def test_headings_carry_the_items_without_their_numbers(self):
+        self.assertEqual(
+            page_headings(self.LIST_PAGE, 200),
+            "Five painters | Claude Monet | Edgar Degas | Login",
+        )
+        self.assertEqual(page_headings(self.LIST_PAGE, 20), "Five painters | Clau")
+
+    def test_retrieval_reads_pages_in_one_round_after_one_search(self):
+        calls = []
+
+        def opener(request, timeout=None):
+            url = request.full_url
+            calls.append(url)
+            if "lite.duckduckgo.com/lite" in url:
+                return _Resp(_many_html())
+            return _Resp(self.LIST_PAGE)
+
+        found = lookup_web("painters", opener=opener, deep=True)
+        searches = [url for url in calls if "duckduckgo.com" in url]
+        self.assertEqual(len(searches), 1)
+        self.assertIn("Claude Monet", found["context"])
+        self.assertEqual(len(found["sources"]), DEFAULT_RESULTS)
+        self.assertNotIn(
+            "Claude Monet", lookup_web("painters x", opener=opener)["context"]
+        )

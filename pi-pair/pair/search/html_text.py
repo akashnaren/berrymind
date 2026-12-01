@@ -7,6 +7,7 @@ This module only turns a response body into titles, links, and snippets.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
@@ -28,6 +29,8 @@ _VOID = {
     "wbr",
 }
 _SKIP = {"script", "style", "noscript"}
+_HEADS = {"h1", "h2", "h3", "h4"}
+_NUMBER = re.compile(r"^[\s\u00a0#]*\d{1,3}[.):]\s*")
 
 
 class _ResultParser(HTMLParser):
@@ -108,6 +111,53 @@ def plain_text(raw: str, cap: int) -> str:
     if "password" in head and ("sign in" in head or "log in" in head):
         return ""
     return text[:cap]
+
+
+class _HeadingParser(HTMLParser):
+    """Text of h1-h4 elements, in page order."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[str] = []
+        self._skip = 0
+        self._open = 0
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _SKIP:
+            self._skip += 1
+        elif tag in _HEADS and not self._skip:
+            self._open += 1
+
+    def handle_endtag(self, tag):
+        if tag in _SKIP and self._skip:
+            self._skip -= 1
+        elif tag in _HEADS and self._open:
+            self._open -= 1
+            if not self._open:
+                self.rows.append(" ".join("".join(self._buf).split()))
+                self._buf = []
+
+    def handle_data(self, data):
+        if self._open and not self._skip:
+            self._buf.append(data)
+
+
+def page_headings(raw: str, cap: int) -> str:
+    """The headings of a page joined by ' | ', up to `cap` characters.
+
+    A page that lists things names them in its headings, so they carry the
+    items that a search snippet only describes. Numbering is dropped.
+    """
+    parser = _HeadingParser()
+    parser.feed(raw)
+    found: list[str] = []
+    for row in parser.rows:
+        text = _NUMBER.sub("", row).strip(" \u00a0\"'\u201c\u201d:")
+        if 3 <= len(text) <= 70 and any(ch.isalpha() for ch in text):
+            if text not in found:
+                found.append(text)
+    return _clip(" | ".join(found), cap)
 
 
 def parse_result_page(

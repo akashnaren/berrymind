@@ -72,7 +72,7 @@ _WHEN_NOUN = {
     "die": "date of death",
     "died": "date of death",
 }
-_EXPLAIN = re.compile(r"(?:how|why|explain)\b", re.I)
+EXPLAIN = re.compile(r"(?:how|why|explain)\b", re.I)
 _WH = re.compile(
     r"(?:what|who|when|where|which|why|how\s+(?:many|much|old|tall|long|far|big|does|do|did)"
     r"|tell\s+me|explain|describe|define|(?:give\s+me\s+)?(?:a\s+|some\s+)?(?:fun\s+|interesting\s+)?facts?)\b",
@@ -85,6 +85,14 @@ _TASK = re.compile(
     r"i|i'm|my|we|our|this|that|it|these|those)\b|\d\s*[-+*/x×^%]\s*\d",
     re.I,
 )
+_REF = re.compile(
+    r"(?i)\b(?:the\s+)?(first|second|third|fourth|fifth|last)\s+one\b|\b(?:that|this)\s+one\b"
+)
+_ORDINAL = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
+_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+(.+)$")
+_EMPHASIS = re.compile(r"\*{1,3}([^*\n]{2,60})\*{1,3}")
+_SERIES = re.compile(r"\s*(?:,|;|\band\b)\s*")
+_ITEM_TAIL = re.compile(r"\s+[\u2013\u2014-]\s+|\s*[(:]")
 _LEAD = re.compile(r"(?i)^(?:and|also|what about|how about|same for)\s+(.+?)[?!. ]*$")
 _TIME = re.compile(
     r"(?i)\b(?:today|tonight|tomorrow|yesterday|this week(?:end)?|next week)\b"
@@ -109,6 +117,13 @@ class Plan:
     query: str  # the line after follow-up resolution
     day: int = 0  # 0 today, 1 tomorrow (weather)
     attr: str = ""  # fact: the property asked (height, founded); topic: "explain"
+
+    @property
+    def closed(self) -> bool:
+        """A personal, creative, file, or arithmetic task, or a line that points
+        at something said earlier that is not there. The world has no say."""
+        line = _clean(self.query)
+        return any(p.search(line) for p in (_TASK, _LEAD, _REF))
 
     @property
     def numeric(self) -> bool:
@@ -179,6 +194,44 @@ def follow_up(text: str, prior: str) -> str:
     return re.sub(re.escape(slot), lambda _m: new, before, count=1, flags=re.I)
 
 
+def items(answer: str, loose: bool = False) -> list[str]:
+    """The things a reply listed, in order: bullet lines, else a comma list
+    after a colon, else (loose) emphasized names."""
+    text = answer or ""
+    rows = [m[1] for line in text.splitlines() if (m := _BULLET.match(line))]
+    if not rows and ":" in text:
+        rows = _SERIES.split(text.split(":", 1)[1].split("\n", 1)[0])
+        rows = rows if len(rows) > 1 else []
+    if not rows and loose:
+        rows = _EMPHASIS.findall(text)
+    found = []
+    for row in rows:
+        name = _ITEM_TAIL.split(row.replace("*", "").replace("_", ""), 1)[0]
+        name = name.strip(" \"'\u201c\u201d.,")
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
+def refer(text: str, answer: str) -> str:
+    """'who directed the first one' after a list: the line with the item named.
+    Empty when the line points at nothing the last answer listed."""
+    listed = items(answer, loose=True)
+    match = _REF.search(text or "")
+    if not match or not listed:
+        return ""
+    if match[1]:
+        spot = _ORDINAL[match[1].lower()]
+        if spot >= len(listed):
+            return ""
+        pick = listed[spot]
+    elif len(listed) == 1:
+        pick = listed[0]
+    else:
+        return ""
+    return _REF.sub(lambda _m: pick, text, count=1)
+
+
 def attribute(line: str) -> tuple[str, str] | None:
     """(subject, property words) when a line asks for one attribute of a thing."""
     for pattern, noun in (
@@ -193,9 +246,23 @@ def attribute(line: str) -> tuple[str, str] | None:
         if match:
             subject, attr = noun(match)
             subject = _clean(subject)
-            if subject and len(subject) <= 60 and len(subject.split()) <= 8:
+            if (
+                re.search(r"[^\W\d_]", subject)
+                and len(subject) <= 60
+                and len(subject.split()) <= 8
+            ):
                 return subject, attr.lower()
     return None
+
+
+def _named(topic: str) -> bool:
+    """The subject is one proper name: capitalized words, short joiners allowed."""
+    words = topic.split()
+    return (
+        bool(words)
+        and words[-1][:1].isupper()
+        and all(w[:1].isupper() or w[:1].isdigit() or len(w) <= 3 for w in words)
+    )
 
 
 def _classify(text: str, query: str) -> Plan:
@@ -225,15 +292,16 @@ def _classify(text: str, query: str) -> Plan:
         and len(line.split()) <= 14
         and not blocked
         and not news_query(line)
-        and any(len(w) > 2 for w in topic.split())
+        and _named(topic)
     ):
         return Plan(
-            "topic", topic, query, attr="explain" if _EXPLAIN.match(line) else ""
+            "topic", topic, query, attr="explain" if EXPLAIN.match(line) else ""
         )
     return Plan("news" if news_query(line) else "web", "", query)
 
 
-def understand(text: str, prior: str = "") -> Plan:
-    """Classify a line. `prior` is the previous user line of the same chat."""
+def understand(text: str, prior: str = "", answer: str = "") -> Plan:
+    """Classify a line. `prior` is the previous user line of the same chat and
+    `answer` the reply to it, for 'the first one'."""
     text = " ".join((text or "").split())
-    return _classify(text, follow_up(text, prior) or text)
+    return _classify(text, follow_up(text, prior) or refer(text, answer) or text)

@@ -91,10 +91,10 @@ def search(
     text = " ".join((query or "").split())[:240]
     if not text:
         return {"status": "failed", "sources": [], "context": ""}
-    from pair.turn.intent import CHAT, FOLLOW, KNOWLEDGE, decide
+    from pair.turn.intent import CHAT, FOLLOW, decide
 
     choice = decide(text, forced=False)
-    if choice.intent in {CHAT, FOLLOW, KNOWLEDGE} and not choice.search:
+    if choice.intent in {CHAT, FOLLOW} and not choice.search:
         return {"status": "failed", "sources": [], "context": ""}
     moment = time.time() if now is None else now
     cached = _cache_get(text.lower(), moment)

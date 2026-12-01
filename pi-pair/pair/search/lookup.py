@@ -62,10 +62,10 @@ from pair.search.answer import (
     value_refs,
 )
 from pair.search.html_text import (
+    page_headings,
     parse_ddg_page,
     parse_hn_search,
     parse_news_rss,
-    parse_wiki_search,
 )
 from pair.search.plan import MEASURES, Plan, news_query, understand
 
@@ -101,6 +101,10 @@ MAX_RESULTS = 10
 TITLE_CAP = 120
 SNIPPET_CAP = 240
 PAGE_READ_CAP = 32000
+PAGE_CAP = 160000
+PAGE_READ_S = 1.8
+HEADINGS_CAP = 100
+LEAD_CAP = 130
 ENTITY_CAP = 400000
 TOPIC_CAP = 520
 MAX_REDIRECTS = 2
@@ -144,19 +148,6 @@ _TECH = frozenset(
         "bug",
         "cve",
     }
-)
-_KNOWLEDGE_HEADS = (
-    "what is",
-    "what's",
-    "who is",
-    "who's",
-    "explain",
-    "define",
-    "describe",
-    "how does",
-    "why is",
-    "why do",
-    "tell me about",
 )
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -421,6 +412,8 @@ def _unwrap(href: str) -> str:
         href = target.strip()
         if href.startswith("//"):
             href = "https:" + href
+    if "duckduckgo.com" in (urlparse(href).netloc or "").lower():
+        return ""  # an ad redirect or the engine itself, not a result
     if not _public_http(href) or _login_url(href):
         return ""
     return href
@@ -682,15 +675,9 @@ def _wide_left(deadline: float) -> float:
 
 
 def _providers(query: str) -> list[str]:
-    """News first for a fresh fact, Wikipedia for a topic, HN added for tech."""
-    folded = " ".join((query or "").lower().split())
-    words = set(_WORD.findall(folded))
-    if words & _FRESH:
-        names = ["news", "ddg"]
-    elif folded.startswith(_KNOWLEDGE_HEADS):
-        names = ["wiki", "ddg"]
-    else:
-        names = ["ddg"]
+    """News first for a fresh fact, HN added for tech."""
+    words = set(_WORD.findall(" ".join((query or "").lower().split())))
+    names = ["news", "ddg"] if words & _FRESH else ["ddg"]
     if words & _TECH:
         names.append("hn")
     return names
@@ -704,12 +691,6 @@ def _news(query: str, opener, limit: int, deadline: float) -> list[dict]:
     )
     body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
     return parse_news_rss(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
-
-
-def _wiki(query: str, opener, limit: int, deadline: float) -> list[dict]:
-    url = WIKI_URL + "?" + urlencode({"q": query, "limit": "5"})
-    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
-    return parse_wiki_search(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
 
 
 def _hn(query: str, opener, limit: int, deadline: float) -> list[dict]:
@@ -735,7 +716,7 @@ def _ddg(query: str, opener, limit: int, deadline: float) -> list[dict]:
     return parse_ddg_page(_decode(body), limit, _unwrap, TITLE_CAP, SNIPPET_CAP)
 
 
-_FEEDS = {"news": _news, "wiki": _wiki, "hn": _hn, "ddg": _ddg}
+_FEEDS = {"news": _news, "hn": _hn, "ddg": _ddg}
 
 
 def _collect(query: str, opener, limit: int, deadline: float) -> list[dict]:
@@ -809,6 +790,40 @@ def _instant(query: str, opener, limit: int, deadline: float) -> list[dict]:
                 {"title": text[:TITLE_CAP], "url": url, "snippet": text[:SNIPPET_CAP]}
             )
     return found[:limit]
+
+
+def _read_pages(results: list[dict], opener, deadline: float) -> list[dict]:
+    """Add each result's page headings after its snippet, fetched in parallel,
+    and put the pages with the most headings first.
+
+    A snippet describes a page; a page that lists things names them in its
+    headings. A page that is slow, blocked, or has none keeps its snippet.
+    """
+
+    def read(item: dict) -> dict:
+        try:
+            body, ctype = _fetch(
+                item["url"], opener, min(PAGE_READ_S, _time_left(deadline)), PAGE_CAP
+            )
+            heads = (
+                page_headings(_decode(body), HEADINGS_CAP) if "html" in ctype else ""
+            )
+        except Exception:
+            return item
+        if not heads:
+            return item
+        lead = str(item.get("snippet") or "")[:LEAD_CAP].rsplit(" ", 1)[0]
+        return {
+            **item,
+            "snippet": f"{lead} | {heads}".strip(" |"),
+            "heads": heads.count("|"),
+        }
+
+    if not results:
+        return results
+    with ThreadPoolExecutor(max_workers=len(results)) as pool:
+        read_all = list(pool.map(read, results))
+    return sorted(read_all, key=lambda item: -item.get("heads", 0))
 
 
 def _pack(results: list[dict], limit: int) -> dict:
@@ -1088,7 +1103,7 @@ def _wiki_topic(plan: Plan, opener, deadline: float) -> dict | None:
 
     "What is X" is answered with them as they are. "How" and "why" questions
     hand them to the model as notes. No page, a disambiguation page, or a page
-    that never mentions the topic is a miss, so the model is not given an
+    whose title is not the topic is a miss, so the model is not given an
     article about something else.
     """
     topic = plan.entity
@@ -1097,9 +1112,8 @@ def _wiki_topic(plan: Plan, opener, deadline: float) -> dict | None:
         return None
     title = str(page.get("title") or page["key"]).strip()
     extract = " ".join(str(page.get("extract") or "").split())
-    seen = (title + " " + extract).casefold()
-    named = any(w[:4].casefold() in seen for w in topic.split() if len(w) > 3)
-    if page.get("type") == "disambiguation" or not extract or not named:
+    same = stems(re.sub(r"\s*\(.*?\)", "", title)) == stems(topic)
+    if page.get("type") == "disambiguation" or not extract or not same:
         return None
     if plan.attr != "explain":
         return _wiki_source(page, lead_sentences(extract, 330) + " (Wikipedia)", True)
@@ -1372,7 +1386,9 @@ def _direct(plan: Plan, opener, limit: int, deadline: float) -> dict | None:
     return None
 
 
-def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
+def lookup_web(
+    query: str, opener=None, *, limit: int | None = None, deep: bool | None = None
+) -> dict:
     text = " ".join((query or "").split())[:QUERY_CAP]
     if not text:
         return _failed()
@@ -1412,8 +1428,13 @@ def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
         if cacheable:
             _web_put(text, failed)
         return failed
+    news = news_query(text)
+    # A caller that injects an opener supplies only the search page.
+    deep = opener is None if deep is None else deep
+    if deep and not news:
+        results = _read_pages(results, opener, deadline)
     packed = _pack(results, count)
-    if news_query(text):
+    if news:
         lines = news_answer(packed.get("sources") or [])
         if lines:
             packed["answer"] = lines

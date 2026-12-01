@@ -282,8 +282,9 @@ def structure_hint(prompt: str) -> str | None:
 
 EXPLAIN_HINT = "Explain in three to five short sentences."
 GROUNDED_RULE = (
-    "Answer only from these notes, in three to five short sentences, or a short list if asked. "
-    "Name the source once in brackets, as written in the notes. "
+    "Answer only from the notes above. If asked for several things, write a plain list "
+    "with one name per line, using only names that appear in the notes, never a page title. "
+    "Otherwise answer in one to three short sentences. "
     "Do not invent a number, a price, or a date. "
     "If the notes do not answer the question, say so in one sentence."
 )
@@ -370,6 +371,26 @@ def search_result_text(full: str, limit: int) -> str:
     if not body or len(body) <= limit:
         return body
     return clip_words(body, limit)
+
+
+_PAGE_LINE = re.compile(r"^- .*? \([^)\s]+\): (.+)$")
+
+
+def page_notes(text: str, limit: int) -> str:
+    """`- title (site): body` lines as `Page N: body`, cut to `limit`.
+
+    A small model copies the shape of its notes, so a title and a site would
+    come back as list items. The body alone carries the names, and the room
+    they took goes to more body.
+    """
+    rows = []
+    for line in (text or "").splitlines():
+        found = _PAGE_LINE.match(line)
+        if found:
+            line = f"Page {len(rows) + 1}: " + found[1].replace(" | ", "; ")
+        rows.append(line)
+    body = "\n".join(rows)
+    return body if len(body) <= limit else clip_words(body, limit)
 
 
 def fence_messages(messages, knobs: dict | None = None) -> list:
@@ -788,12 +809,12 @@ def smalltalk_messages(prompt: str) -> list:
 
 
 def grounded_messages(prompt: str, note: str) -> list:
-    """A general fact: the Wikipedia lead and the rule, and only the user's line.
+    """A lookup: the notes with their rule, and only the user's line.
 
     The persona, fence samples, and history add prompt tokens a plain answer
     from notes does not need, and the Pi prefills them at the cost of seconds.
     """
-    system = f"You are BerryMind, a concise assistant.\n{note}\n{GROUNDED_RULE}"
+    system = f"You are BerryMind, a concise assistant.\n{note}"
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": user_question(prompt)},

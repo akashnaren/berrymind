@@ -244,7 +244,8 @@ def opener(request, timeout=None):
     elif url.path.endswith("/rest.php/v1/search/page"):
         title = query["q"][0].split()[-1].capitalize()
         body = {
-            "pages": WIKI_SEARCH.get(query["q"][0]) or [{"key": title, "title": title}]
+            "pages": WIKI_SEARCH.get(query["q"][0].lower())
+            or [{"key": title, "title": title}]
         }
     elif url.netloc == "en.wikipedia.org" and url.path.endswith("/w/api.php"):
         title = query["titles"][0]
@@ -383,7 +384,7 @@ class Places(unittest.TestCase):
         self.assertIsNone(search._attribute(plan, opener, 1e12))
 
     def test_a_topic_page_is_the_plain_entity_not_an_acronym_or_index_page(self):
-        found = lookup_web("fun fact about owls", opener=opener)
+        found = lookup_web("fun fact about Owls", opener=opener)
         self.assertEqual(found["sources"][0]["title"], "Owl")
         self.assertTrue(found["answer"].startswith("Owls are birds of prey."))
 
@@ -464,10 +465,10 @@ class Places(unittest.TestCase):
         self.assertEqual(understand("how much is 5+5").kind, "direct")
 
     def test_general_facts_ground_on_the_wikipedia_lead_or_not_at_all(self):
-        said = lookup_web("fun fact about quibs", opener=opener)
+        said = lookup_web("fun fact about Quibs", opener=opener)
         self.assertTrue(said["answer"].startswith("Quibs are small. They hum"))
         self.assertLessEqual(len(said["answer"]), 330 + 14)
-        found = lookup_web("explain quibs", opener=opener)
+        found = lookup_web("explain Quibs", opener=opener)
         self.assertEqual(found["status"], "ok")
         self.assertNotIn("answer", found)
         self.assertEqual(found["sources"][0]["source"], "Wikipedia")
@@ -480,8 +481,11 @@ class Places(unittest.TestCase):
 
     def test_understand_separates_topics_from_everything_else(self):
         for prompt, kind in (
-            ("fun fact about owls", "topic"),
-            ("How does a transistor work?", "topic"),
+            ("fun fact about Owls", "topic"),
+            ("fun fact about owls", "web"),
+            ("How does a transistor work?", "web"),
+            ("what are the top 5 movies", "web"),
+            ("best movies of 2025", "web"),
             ("who invented the telephone", "fact"),
             ("write a poem about owls", "web"),
             ("what is 12*4", "direct"),
@@ -510,6 +514,26 @@ class Places(unittest.TestCase):
                     self.assertEqual(plan.query, prompt)
                 else:
                     self.assertEqual(got, rewritten)
+
+    def test_a_reference_resolves_against_the_last_list_or_points_at_nothing(self):
+        said = "Here:\n1. **Alien** (1979) - a film\n2. Brazil - another\n3. Dune"
+        for line, answer, rewritten in (
+            ("who directed the first one", said, "who directed Alien"),
+            ("who directed the last one", said, "who directed Dune"),
+            ("who directed the fifth one", said, ""),
+            ("who directed that one", said, ""),
+            ("who directed that one", "- Alien", "who directed Alien"),
+            ("who directed the first one", "Nothing listed.", ""),
+            (
+                "who directed the first one",
+                "It names *Alien*, *Brazil*.",
+                "who directed Alien",
+            ),
+        ):
+            with self.subTest(line, answer=answer):
+                plan = understand(line, "", answer)
+                self.assertEqual(plan.query, rewritten or line)
+                self.assertEqual(plan.closed, not rewritten)
 
     def test_miss_text_names_no_source(self):
         def down(request, timeout=None):

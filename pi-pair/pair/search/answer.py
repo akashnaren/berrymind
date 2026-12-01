@@ -10,11 +10,12 @@ import csv
 import io
 import json
 import re
+import unicodedata
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from pair.search.plan import news_query, understand
+from pair.search.plan import EXPLAIN, items, news_query, understand
 
 NEWS_PREDICT = 120
 _QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY", "INDEX"})
@@ -22,7 +23,7 @@ MIN_SCORE = 20000
 SETTLED_POPULATION = 100000
 FACT_PREDICT = 110
 NO_FACT = "I couldn't find reliable information on that. Try other wording?"
-NOTE_SNIPPET = 160
+NOTE_SNIPPET = 200
 IDENTITY = (
     "I'm BerryMind, a private assistant running on a small cluster of "
     "Raspberry Pis. Ask me anything."
@@ -780,16 +781,19 @@ def _source_names(sources) -> list[str]:
     return names
 
 
-def cite_sources(reply: str, note) -> str:
-    """Retrieved notes are never dropped: an empty or empty-handed reply becomes
-    the note headlines, and any other reply that names none of its sources gets them."""
+def cite_sources(reply: str, note, news: bool = True) -> str:
+    """An empty or empty-handed reply about the news becomes the note headlines,
+    and any other reply that names none of its sources gets them. Page titles
+    are not an answer to anything else, so those replies keep their words."""
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return reply
     sources = note.get("sources") or []
     lines = [headline(item) for item in dedupe(sources, 3)]
     lines = [line for line in lines if line not in ("- ", "-")]
     text = (reply or "").strip()
-    if lines and (not text or (len(text) < 220 and _UNHELPFUL.search(text))):
+    if not news and not text:
+        return NO_FACT
+    if news and lines and (not text or (len(text) < 220 and _UNHELPFUL.search(text))):
         return "\n".join(lines)
     names = _source_names(sources)
     if not text or not names or any(n.casefold() in text.casefold() for n in names):
@@ -797,22 +801,52 @@ def cite_sources(reply: str, note) -> str:
     return f"{text}\n\nSources: {', '.join(names)}"
 
 
-def ground_reply(reply: str, note) -> str:
-    """Drop a reply that states a number or date the notes do not contain, then cite."""
+def _plain(text: str) -> str:
+    folded = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
+
+
+def noted_items(reply: str, notes: str, titles=()) -> str:
+    """The distinct items of a list reply that the notes name, one per line,
+    and that are not the title of a page. Fewer than two is a miss: a list from
+    the model's memory, or one item, does not answer a request for several."""
+    hay = _plain(notes)
+    pages = [_plain(title) for title in titles]
+    kept: dict[str, str] = {}
+    for name in items(reply):
+        key = _plain(name)
+        titled = any(key == t or (len(key.split()) > 3 and key in t) for t in pages)
+        if key in hay and not titled:
+            kept.setdefault(key, name)
+    if len(kept) < 2:
+        return NO_FACT
+    return "\n".join(f"- {name}" for name in kept.values())
+
+
+def ground_reply(reply: str, note, news: bool = True) -> str:
+    """Drop a reply that states a number or date the notes do not contain, then cite.
+
+    A list reply keeps only the items the notes name. Outside the news a reply
+    the notes cannot support is a plain miss, not a page of source titles."""
     text = _strip_meta(reply)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return text
     notes = str(note.get("prompt_note") or note.get("context") or "")
+    if len(items(text)) >= 2:
+        titles = [str(row.get("title") or "") for row in note.get("sources") or []]
+        return cite_sources(noted_items(text, notes, titles), note, news)
     if notes and invented(text, notes):
         lines = [headline(item) for item in dedupe(note.get("sources") or [], 3)]
         lines = [line for line in lines if line not in ("- ", "-")]
+        if not news:
+            return NO_FACT
         if lines:
             return "\n".join(lines)
-    return cite_sources(text, note)
+    return cite_sources(text, note, news)
 
 
 def explains(question: str) -> bool:
-    return understand(question).attr == "explain"
+    return EXPLAIN.match(understand(question).query) is not None
 
 
 def limit_sentences(text: str, count: int = 5) -> str:
