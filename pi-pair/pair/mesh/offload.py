@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from pair.core import runtime
 from pair.core.config import ROOT
 from pair.flywheel.miss_queue import node_role
+from pair.search.answer import DIRECT_READ_S, direct_miss, needs_longer_lookup
 from pair.search.lookup import lookup_web
 
 MESH_PATH = ROOT / "configs" / "runtime" / "mesh_roles.json"
@@ -154,6 +155,8 @@ def lookup_remote(query: str) -> dict | None:
         return None
     url = f"http://{peer['host']}:{port}/v1/search"
     connect_s, read_s = search_timeouts()
+    if needs_longer_lookup(text):
+        read_s = max(read_s, DIRECT_READ_S)
     try:
         status, raw = _http_post(url, {"q": text}, connect_s, read_s)
     except Exception:
@@ -184,6 +187,9 @@ def lookup_for_brain(
             return copied
     if deadline is not None and deadline - time.monotonic() < 1.5:
         failed = {"status": "failed", "sources": [], "context": "", "via": "budget"}
+        line = direct_miss(query)
+        if line:
+            failed["answer"] = line
         return failed
     if limit is not None and local_fn is lookup_web:
         result = local_fn(query, limit=limit)

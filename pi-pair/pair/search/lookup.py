@@ -19,7 +19,7 @@ import threading
 import time
 from ipaddress import ip_address, ip_network
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlencode, urljoin, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 from urllib.request import (
     HTTPHandler,
     HTTPRedirectHandler,
@@ -30,6 +30,11 @@ from urllib.request import (
 
 from pair.search.answer import (
     FORECAST_MISS,
+    WIKI_MISS,
+    extract_fact,
+    fact_subject,
+    news_answer,
+    news_query,
     pack_results,
     pick_place,
     quote_from_stooq,
@@ -49,6 +54,7 @@ from pair.search.html_text import (
 
 NEWS_URL = "https://news.google.com/rss/search"
 WIKI_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
+WIKI_SUMMARY = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 HN_URL = "https://hn.algolia.com/api/v1/search"
 DDG_LITE = "https://lite.duckduckgo.com/lite/"
 DDG_HTML = "https://html.duckduckgo.com/html/"
@@ -702,23 +708,74 @@ def _quote(symbols: tuple[str, str], opener, deadline: float) -> dict | None:
     return None
 
 
+def _wiki_fact(subject: str, opener, deadline: float) -> dict | None:
+    """Search, then the REST summary. The sentence is copied, not rewritten."""
+    url = WIKI_URL + "?" + urlencode({"q": subject, "limit": "1"})
+    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    data = json.loads(_decode(body) or "{}")
+    pages = data.get("pages") if isinstance(data, dict) else None
+    if not isinstance(pages, list) or not pages or not isinstance(pages[0], dict):
+        return None
+    title = str(pages[0].get("title") or pages[0].get("key") or "").strip()
+    key = str(pages[0].get("key") or title).strip().replace(" ", "_")
+    if not key:
+        return None
+    summary_url = WIKI_SUMMARY + quote(key, safe="()_-:'.")
+    body, _ctype = _fetch(summary_url, opener, _time_left(deadline), PAGE_READ_CAP)
+    summary = json.loads(_decode(body) or "{}")
+    if not isinstance(summary, dict):
+        return None
+    sentence = extract_fact(subject, str(summary.get("extract") or ""))
+    if not sentence:
+        return None
+    if sentence[-1] not in ".!?":
+        sentence += "."
+    text = sentence + " (Wikipedia)"
+    desktop = (
+        summary.get("content_urls")
+        if isinstance(summary.get("content_urls"), dict)
+        else {}
+    )
+    page = ""
+    if isinstance(desktop.get("desktop"), dict):
+        page = str(desktop["desktop"].get("page") or "")
+    if not page:
+        page = "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
+    label = str(summary.get("title") or title)
+    return {
+        "status": "ok",
+        "sources": [{"title": label[:TITLE_CAP], "url": page, "source": "Wikipedia"}],
+        "context": text,
+        "answer": text,
+    }
+
+
 def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
     place = weather_place(query)
     if place is not None:
         return _weather(place, opener, deadline)
     symbols = quote_symbols(query)
-    if symbols is None:
-        return None
-    quoted = _quote(symbols, opener, deadline)
-    if quoted is not None:
-        return quoted
-    try:
-        rows = _collect(query, opener, limit, deadline)
-    except Exception:
-        rows = []
-    packed = _pack(rows, min(limit, 2)) if rows else _failed()
-    packed["answer"] = quote_miss(packed.get("sources") or [])
-    return packed
+    if symbols is not None:
+        quoted = _quote(symbols, opener, deadline)
+        if quoted is not None:
+            return quoted
+        try:
+            rows = _collect(query, opener, limit, deadline)
+        except Exception:
+            rows = []
+        packed = _pack(rows, min(limit, 2)) if rows else _failed()
+        packed["answer"] = quote_miss(packed.get("sources") or [])
+        return packed
+    subject = fact_subject(query)
+    if subject:
+        try:
+            found = _wiki_fact(subject, opener, deadline)
+        except Exception:
+            found = None
+        if found is not None:
+            return found
+        return {"status": "failed", "sources": [], "context": "", "answer": WIKI_MISS}
+    return None
 
 
 def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
@@ -757,6 +814,10 @@ def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
             _web_put(text, failed)
         return failed
     packed = _pack(results, count)
+    if news_query(text):
+        lines = news_answer(packed.get("sources") or [])
+        if lines:
+            packed["answer"] = lines
     if cacheable:
         _web_put(text, packed)
     return packed

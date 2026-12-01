@@ -1976,6 +1976,7 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(OllamaFake.posts, 1)
 
         fresh = "weather in Fremont today"
+        posts = OllamaFake.posts
         status, _headers, body = self._mesh_post(port, fresh, {"web_search": True})
         self.assertEqual(status, 200)
         self.assertEqual(self.search_calls, [fresh])
@@ -1984,8 +1985,12 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(body["pi_decide"], "search")
         self.assertEqual(body["pi_decide_source"], "user")
         self.assertNotIn("gate_ms", body.get("pi_timing") or {})
-        self.assertLessEqual(OllamaFake.last_payload["options"]["temperature"], 0.3)
-        self.assertIn(NO_RESULTS_RULE, json.dumps(OllamaFake.last_payload["messages"]))
+        self.assertEqual(
+            body["choices"][0]["message"]["content"],
+            "I couldn't get the forecast right now.",
+        )
+        self.assertEqual(OllamaFake.posts, posts)
+        self.assertNotIn(NO_RESULTS_RULE, body["choices"][0]["message"]["content"])
 
     def test_omitted_web_search_skips_chat_and_searches_a_fresh_fact(self):
         OllamaFake.decide = "SEARCH"
