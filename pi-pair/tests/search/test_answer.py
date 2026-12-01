@@ -15,7 +15,6 @@ from pair.search.answer import (
     IDENTITY,
     LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    capital_from_wikidata,
     capital_place,
     capital_qid,
     direct_miss,
@@ -28,8 +27,8 @@ from pair.search.answer import (
     news_token_cap,
     pack_results,
     pick_place,
-    pick_wikidata_id,
     quote_miss,
+    render_capital,
     render_quote,
     render_weather,
 )
@@ -39,6 +38,7 @@ _GEO = {
     "results": [
         {
             "name": "Fremont",
+            "population": 26000,
             "admin1": "Nebraska",
             "country_code": "US",
             "latitude": 41.43,
@@ -46,6 +46,7 @@ _GEO = {
         },
         {
             "name": "Fremont",
+            "population": 230000,
             "admin1": "California",
             "country_code": "US",
             "latitude": 37.55,
@@ -177,6 +178,20 @@ def _fixture_opener(request, timeout=None):
         return _Resp(json.dumps(_GEO))
     if "api.open-meteo.com" in url:
         return _Resp(json.dumps(_FORECAST))
+    if "finance/search" in url:
+        found = "BTC-USD" if "q=bitcoin" in url else "NVDA"
+        name = "Bitcoin USD" if found == "BTC-USD" else "NVIDIA Corporation"
+        kind = "CRYPTOCURRENCY" if found == "BTC-USD" else "EQUITY"
+        return _Resp(
+            json.dumps(
+                {
+                    "quotes": [
+                        {"symbol": "X=F", "quoteType": "FUTURE", "shortname": name},
+                        {"symbol": found, "quoteType": kind, "shortname": name},
+                    ]
+                }
+            )
+        )
     if "finance.yahoo.com/v8/finance/chart/NVDA" in url:
         return _Resp(json.dumps(_YAHOO))
     if "finance.yahoo.com/v8/finance/chart/BTC-USD" in url:
@@ -419,52 +434,10 @@ class DirectAnswers(unittest.TestCase):
             search._resolve = previous
 
     def test_capital_table_and_weather_keep(self):
-        rows = (
-            (
-                "Australia",
-                "Q408",
-                "country in Oceania",
-                "Q3114",
-                "Canberra",
-                "Q3235",
-                "Australian Capital Territory",
-            ),
-            ("France", "Q142", "country in Western Europe", "Q90", "Paris", "", ""),
-            (
-                "California",
-                "Q99",
-                "state of the United States",
-                "Q18013",
-                "Sacramento",
-                "",
-                "",
-            ),
-            ("Japan", "Q17", "island country in East Asia", "Q1490", "Tokyo", "", ""),
+        self.assertEqual(
+            render_capital("Japan", "Tokyo", "Wikidata"),
+            "The capital of Japan is Tokyo. (Wikidata)",
         )
-        for place, qid, desc, city_id, city, decoy_id, decoy_label in rows:
-            with self.subTest(place=place):
-                found = []
-                if decoy_id:
-                    found.append(
-                        {
-                            "id": decoy_id,
-                            "label": decoy_label,
-                            "description": "territory of Australia",
-                        }
-                    )
-                found.append({"id": qid, "label": place, "description": desc})
-                payload = {"search": found}
-                self.assertEqual(pick_wikidata_id(payload, place), qid)
-                claims = {
-                    "claims": {
-                        "P36": [{"mainsnak": {"datavalue": {"value": {"id": city_id}}}}]
-                    }
-                }
-                label = {"entities": {city_id: {"labels": {"en": {"value": city}}}}}
-                self.assertEqual(
-                    capital_from_wikidata(place, payload, claims, label),
-                    f"The capital of {place} is {city}. (Wikidata)",
-                )
         self.assertEqual(capital_place("capital of Australia"), "Australia")
         self.assertEqual(fact_subject("Capital of Australia"), "Capital of Australia")
         self.assertEqual(fact_subject("capital of California"), "capital of California")

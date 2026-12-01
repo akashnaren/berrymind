@@ -75,63 +75,25 @@ _MONTHS = (
     "Nov",
     "Dec",
 )
-# Yahoo symbol, then the Stooq symbol used only when Yahoo returns nothing.
-_NAMES = {
-    "nvidia": ("NVDA", "nvda.us"),
-    "nvda": ("NVDA", "nvda.us"),
-    "apple": ("AAPL", "aapl.us"),
-    "aapl": ("AAPL", "aapl.us"),
-    "microsoft": ("MSFT", "msft.us"),
-    "msft": ("MSFT", "msft.us"),
-    "google": ("GOOGL", "googl.us"),
-    "alphabet": ("GOOGL", "googl.us"),
-    "googl": ("GOOGL", "googl.us"),
-    "amazon": ("AMZN", "amzn.us"),
-    "amzn": ("AMZN", "amzn.us"),
-    "meta": ("META", "meta.us"),
-    "tesla": ("TSLA", "tsla.us"),
-    "tsla": ("TSLA", "tsla.us"),
-    "bitcoin": ("BTC-USD", "btc.v"),
-    "btc": ("BTC-USD", "btc.v"),
-    "ethereum": ("ETH-USD", "eth.v"),
-    "eth": ("ETH-USD", "eth.v"),
-}
+# Words that frame a question without naming what it is about.
+_FRAME = frozenset(
+    "what whats what's which who is are was were the a an of for in at on to be "
+    "it going how much does do tell me about show get give please latest current "
+    "currently now today live right closing".split()
+)
+_QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY"})
+
+
+def _rest(text: str, extra: str = "") -> str:
+    """What is left of a question once its frame words are dropped."""
+    skip = _FRAME | set(extra.split())
+    words = re.findall(r"[\w.&'-]+", text or "")
+    kept = [word for word in words if word.lower().strip(".'") not in skip]
+    return " ".join(kept).strip(".,'")
 
 
 def news_query(text: str) -> bool:
     return _NEWS_WORD.search(text or "") is not None
-
-
-_ASK = re.compile(r"(?i)^(?:what(?:'s|\s+is|s)|which\s+is)\s+")
-_CAPITAL_OF = re.compile(r"(?i)^(?:the\s+)?capital(?:\s+city)?\s+of\s+(.+)$")
-_CAPITAL_OF_X = re.compile(r"(?i)^(.+?)\s+capital(?:\s+city)?$")
-_NOT_PLACES = frozenset(
-    {"venture", "working", "human", "social", "financial", "risk", "private", "equity"}
-)
-# Compact name -> what Wikidata and Open-Meteo know the place as.
-_PLACES = {
-    "usa": "United States",
-    "us": "United States",
-    "america": "United States",
-    "unitedstates": "United States",
-    "unitedstatesofamerica": "United States",
-    "uk": "United Kingdom",
-    "britain": "United Kingdom",
-    "greatbritain": "United Kingdom",
-    "unitedkingdom": "United Kingdom",
-    "uae": "United Arab Emirates",
-    "nyc": "New York",
-    "sf": "San Francisco",
-    "la": "Los Angeles",
-}
-_THE = frozenset({"United States", "United Kingdom", "United Arab Emirates"})
-
-
-def canonical_place(place: str) -> str:
-    """Strip punctuation and a leading 'the', then expand abbreviations."""
-    text = " ".join((place or "").split()).strip(" ?!.,;:\"'")
-    text = re.sub(r"(?i)^the\s+", "", text)
-    return _PLACES.get(re.sub(r"[^a-z]", "", text.lower()), text)
 
 
 def fact_subject(query: str) -> str:
@@ -139,9 +101,8 @@ def fact_subject(query: str) -> str:
     text = " ".join((query or "").split()).strip("?!.,;:\"'")
     if not text or len(text) > 80 or news_query(text):
         return ""
-    core = re.sub(r"(?i)^the\s+", "", _ASK.sub("", text))
-    if capital_place(core) and len(core.split()) <= 8:
-        return core
+    if capital_place(text) and len(text.split()) <= 8:
+        return text
     match = _FACT_OF.match(text)
     if not match:
         return ""
@@ -153,13 +114,13 @@ def fact_subject(query: str) -> str:
 
 def needs_longer_lookup(query: str) -> bool:
     """Weather and quotes do two fetches. News and chat stay on the 4s budget."""
-    return weather_place(query) is not None or quote_symbols(query) is not None
+    return weather_place(query) is not None or quote_ask(query) is not None
 
 
 def direct_miss(query: str) -> str:
     if weather_place(query) is not None:
         return FORECAST_MISS
-    if quote_symbols(query) is not None:
+    if quote_ask(query) is not None:
         return QUOTE_MISS
     return ""
 
@@ -194,29 +155,35 @@ def weather_place(query: str) -> str | None:
     place = _PLACE.sub(" ", text)
     place = re.sub(r"[?!.]+", " ", place)
     place = " ".join(place.split())
-    return canonical_place(place) or "Fremont"
+    return place or "Fremont"
 
 
-def quote_symbols(query: str) -> tuple[str, str] | None:
-    """(Yahoo symbol, Stooq symbol) for a stock or crypto price question."""
-    raw = " ".join((query or "").split())
-    folded = raw.lower()
-    if not raw or not _QUOTE_WORD.search(folded):
+def quote_ask(query: str) -> str | None:
+    """The company, coin, or ticker a price question names. None for any other line."""
+    if not _QUOTE_WORD.search(query or ""):
         return None
-    for name, pair in _NAMES.items():
-        if re.search(rf"\b{re.escape(name)}\b", folded):
-            return pair
-    ticker = re.search(r"\b([A-Z]{1,5})\b", raw)
-    if ticker and re.search(
-        r"\b(?:stock|stocks|share|shares|price|prices|quote)\b", folded
-    ):
-        symbol = ticker.group(1)
-        return symbol, symbol.lower() + ".us"
-    return None
+    return (
+        _rest(query, "price prices quote quotes stock stocks share shares crypto")
+        or None
+    )
+
+
+def pick_symbol(payload, ask: str) -> str:
+    """First tradable hit that is the ticker itself or whose name holds the asked name."""
+    rows = payload.get("quotes") if isinstance(payload, dict) else None
+    words = ask.casefold().split()
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("quoteType") not in _QUOTE_KINDS:
+            continue
+        symbol = str(row.get("symbol") or "")
+        name = f"{row.get('shortname', '')} {row.get('longname', '')}".casefold()
+        if symbol and (symbol.casefold() == ask.casefold() or words[0] in name):
+            return symbol
+    return ""
 
 
 def pick_place(results, asked: str) -> dict | None:
-    """US match first. Bare Fremont is Fremont, California."""
+    """US match first, then the most populous. Bare Fremont is Fremont, California."""
     rows = [
         row
         for row in results or []
@@ -225,14 +192,7 @@ def pick_place(results, asked: str) -> dict | None:
     if not rows:
         return None
     us = [row for row in rows if str(row.get("country_code") or "").upper() == "US"]
-    pool = us or rows
-    if asked.strip().lower() == "fremont":
-        for row in pool:
-            name = str(row.get("name") or "").lower()
-            admin = str(row.get("admin1") or "").lower()
-            if name == "fremont" and admin == "california":
-                return row
-    return pool[0]
+    return max(us or rows, key=lambda row: row.get("population") or 0)
 
 
 def condition_words(code) -> str:
@@ -504,12 +464,10 @@ def _words(text: str) -> list[str]:
 
 
 def capital_place(subject: str) -> str:
-    """The place in 'capital of X'. Empty for any other fact."""
-    text = " ".join((subject or "").split())
-    match = _CAPITAL_OF.match(text) or _CAPITAL_OF_X.match(text)
-    if not match or match.group(1).lower() in _NOT_PLACES:
+    """The place a capital question names. Empty for any other question."""
+    if "capital" not in (subject or "").lower().split():
         return ""
-    return canonical_place(match.group(1))
+    return _rest(subject, "capital city")
 
 
 def render_capital(place: str, capital: str, source: str) -> str:
@@ -517,35 +475,25 @@ def render_capital(place: str, capital: str, source: str) -> str:
     city = " ".join((capital or "").split()).strip(" .")
     if not name or not city:
         return ""
-    article = "the " if name in _THE else ""
-    return f"The capital of {article}{name} is {city}. ({source})"
+    return f"The capital of {name} is {city}. ({source})"
 
 
-def pick_wikidata_id(payload, place: str) -> str:
-    """Prefer the country or state whose label is the place, not a territory."""
-    rows = payload.get("search") if isinstance(payload, dict) else None
-    if not isinstance(rows, list):
-        return ""
-    wanted = " ".join((place or "").lower().split())
-    exact = []
-    other = []
-    for row in rows:
-        if not isinstance(row, dict):
+def pick_entity(ids, claims: dict, sizes: dict) -> str:
+    """The hit that has the asked property; more sitelinks wins when several do."""
+    have = [qid for qid in ids if claims.get(qid)]
+    return max(have, key=lambda qid: sizes.get(qid, 0), default="")
+
+
+def coordinates(claims) -> tuple[float, float] | None:
+    """Latitude and longitude from a wbgetclaims P625 body."""
+    rows = claims.get("P625") if isinstance(claims, dict) else None
+    for claim in rows if isinstance(rows, list) else []:
+        try:
+            value = claim["mainsnak"]["datavalue"]["value"]
+            return float(value["latitude"]), float(value["longitude"])
+        except (KeyError, TypeError, ValueError):
             continue
-        qid = str(row.get("id") or "")
-        label = str(row.get("label") or "")
-        if not qid or not label:
-            continue
-        if label.lower() == wanted:
-            exact.append(row)
-        else:
-            other.append(row)
-    pool = exact or other
-    for hint in ("country", "state of", "constituent country"):
-        for row in pool:
-            if hint in str(row.get("description") or "").lower():
-                return str(row["id"])
-    return str(pool[0]["id"]) if pool else ""
+    return None
 
 
 def _snak_id(claim: dict) -> str:
@@ -608,14 +556,6 @@ def entity_label(payload, qid: str = "") -> str:
     labels = entity.get("labels") if isinstance(entity.get("labels"), dict) else {}
     english = labels.get("en") if isinstance(labels.get("en"), dict) else {}
     return str(english.get("value") or "")
-
-
-def capital_from_wikidata(place: str, search, entity, label) -> str:
-    city_id = capital_qid(entity)
-    city = entity_label(label, city_id)
-    if not pick_wikidata_id(search, place) or not city:
-        return ""
-    return render_capital(place, city, "Wikidata")
 
 
 def extract_fact(subject: str, extract: str) -> str:

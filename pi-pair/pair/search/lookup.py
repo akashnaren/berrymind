@@ -19,6 +19,7 @@ import socket
 import ssl
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import ip_address, ip_network
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
@@ -34,9 +35,9 @@ from pair.search.answer import (
     FORECAST_MISS,
     LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    capital_from_wikidata,
     capital_place,
     capital_qid,
+    coordinates,
     entity_label,
     extract_fact,
     fact_subject,
@@ -44,12 +45,14 @@ from pair.search.answer import (
     news_answer,
     news_query,
     pack_results,
+    pick_entity,
     pick_place,
-    pick_wikidata_id,
+    pick_symbol,
+    quote_ask,
     quote_from_stooq,
     quote_from_yahoo,
     quote_miss,
-    quote_symbols,
+    render_capital,
     render_quote,
     render_weather,
     weather_place,
@@ -71,6 +74,7 @@ INSTANT_URL = "https://api.duckduckgo.com/"
 GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
+YAHOO_SEARCH = "https://query1.finance.yahoo.com/v1/finance/search"
 STOOQ_URL = "https://stooq.com/q/l/"
 WIKIDATA_URL = "https://www.wikidata.org/w/api.php"
 USER_AGENT = "BerryMind/1.0 (+https://github.com/akashnaren/berrymind)"
@@ -83,6 +87,7 @@ MAX_RESULTS = 10
 TITLE_CAP = 120
 SNIPPET_CAP = 240
 PAGE_READ_CAP = 32000
+SITELINK_CAP = 400000
 MAX_REDIRECTS = 2
 # CGNAT, including Tailscale. Python 3.12 does not mark this range private.
 _CGNAT = ip_network("100.64.0.0/10")
@@ -229,7 +234,7 @@ def _cache_key(text: str) -> str:
     """The folded query and the kind of lookup it runs, so kinds never share a row."""
     if weather_place(text) is not None:
         kind = "weather"
-    elif quote_symbols(text) is not None:
+    elif quote_ask(text) is not None:
         kind = "quote"
     elif fact_subject(text):
         kind = "fact"
@@ -819,7 +824,7 @@ def _weather(place: str, opener, deadline: float) -> dict:
         geo = json.loads(body.decode("utf-8", "replace") or "{}")
         picked = pick_place(geo.get("results") if isinstance(geo, dict) else [], place)
         if not picked:
-            raise ValueError("no place")
+            picked = _located(place, opener, deadline)
         forecast_url = (
             FORECAST_URL
             + "?"
@@ -904,12 +909,27 @@ def _stooq(symbol: str, opener, deadline: float) -> dict | None:
     return _quote_payload(meta, "Stooq", "https://stooq.com/q/?s=" + symbol)
 
 
-def _quote(symbols: tuple[str, str], opener, deadline: float) -> dict | None:
-    yahoo, stooq = symbols
-    for fetch in (
-        lambda: _yahoo(yahoo, opener, deadline),
-        lambda: _stooq(stooq, opener, deadline),
-    ):
+def _symbol(ask: str, opener, deadline: float) -> str | None:
+    """Yahoo's own search turns a company or coin name into its ticker.
+
+    "" means Yahoo found nothing by that name. None means Yahoo did not answer.
+    """
+    ticker = ask if ask.isalpha() and ask.isupper() and len(ask) <= 5 else ""
+    try:
+        query = {"q": ask, "quotesCount": "6", "newsCount": "0"}
+        url = YAHOO_SEARCH + "?" + urlencode(query)
+        body, _ctype = _fetch(url, opener, _wide_left(deadline), PAGE_READ_CAP)
+        return pick_symbol(json.loads(_decode(body) or "{}"), ask) or ticker
+    except Exception:
+        return ticker or None
+
+
+def _quote(symbol: str, opener, deadline: float) -> dict | None:
+    fetches = [lambda: _yahoo(symbol, opener, deadline)]
+    if symbol.isalpha():
+        stooq = symbol.lower() + ".us"
+        fetches.append(lambda: _stooq(stooq, opener, deadline))
+    for fetch in fetches:
         try:
             found = fetch()
         except Exception:
@@ -961,15 +981,21 @@ def _wiki_fact(subject: str, opener, deadline: float) -> dict | None:
     }
 
 
-def _wikidata(params: dict, opener, deadline: float) -> dict:
+def _wikidata(params: dict, opener, deadline: float, cap: int = PAGE_READ_CAP) -> dict:
     url = WIKIDATA_URL + "?" + urlencode(params)
-    body, _ctype = _fetch(url, opener, _time_left(deadline), PAGE_READ_CAP)
+    body, _ctype = _fetch(url, opener, _time_left(deadline), cap)
     data = json.loads(_decode(body) or "{}")
     return data if isinstance(data, dict) else {}
 
 
-def _capital(place: str, opener, deadline: float) -> dict | None:
-    """Search the place, then P36 alone, then the capital's English label."""
+def _entity(
+    place: str, prop: str, opener, deadline: float
+) -> tuple[str, dict, str] | None:
+    """Wikidata's label and alias search, then the best hit that has `prop`.
+
+    A hit counts when it carries the property (a capital, a coordinate), so a
+    language or a band named like the place is skipped. Sitelinks break ties.
+    """
     search = _wikidata(
         {
             "action": "wbsearchentities",
@@ -982,22 +1008,64 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
         opener,
         deadline,
     )
-    qid = pick_wikidata_id(search, place)
-    if not qid:
+    hits = [row for row in search.get("search") or [] if isinstance(row, dict)]
+    ids = [str(row["id"]) for row in hits if row.get("id")]
+
+    def claims(qid: str) -> dict:
+        try:
+            body = _wikidata(
+                {
+                    "action": "wbgetclaims",
+                    "entity": qid,
+                    "property": prop,
+                    "format": "json",
+                },
+                opener,
+                deadline,
+            )
+        except Exception:
+            return {}
+        return body
+
+    with ThreadPoolExecutor(max_workers=max(1, len(ids))) as pool:
+        bodies = dict(zip(ids, pool.map(claims, ids)))
+    held = {qid: (body.get("claims") or {}).get(prop) for qid, body in bodies.items()}
+    sizes: dict[str, int] = {}
+    if sum(1 for rows in held.values() if rows) > 1:
+        both = _wikidata(
+            {
+                "action": "wbgetentities",
+                "ids": "|".join(qid for qid, rows in held.items() if rows),
+                "props": "sitelinks",
+                "format": "json",
+            },
+            opener,
+            deadline,
+            SITELINK_CAP,
+        )
+        for qid, entity in (both.get("entities") or {}).items():
+            sizes[qid] = len(entity.get("sitelinks") or {})
+    best = pick_entity(ids, held, sizes)
+    if not best:
         return None
-    claims = _wikidata(
-        {
-            "action": "wbgetclaims",
-            "entity": qid,
-            "property": "P36",
-            "format": "json",
-        },
-        opener,
-        deadline,
-    )
-    city_id = capital_qid(claims)
-    if not city_id:
+    label = next((str(r.get("label") or "") for r in hits if r.get("id") == best), "")
+    return best, bodies[best], label
+
+
+def _located(place: str, opener, deadline: float) -> dict:
+    """A place Open-Meteo's geocoder does not know by name, from its Wikidata coordinate."""
+    found = _entity(place, "P625", opener, deadline)
+    point = coordinates(found[1].get("claims")) if found else None
+    if not found or not point:
+        raise ValueError("no place")
+    return {"name": found[2] or place, "latitude": point[0], "longitude": point[1]}
+
+
+def _capital(place: str, opener, deadline: float) -> dict | None:
+    found = _entity(place, "P36", opener, deadline)
+    if not found:
         return None
+    city_id = capital_qid(found[1])
     label = _wikidata(
         {
             "action": "wbgetentities",
@@ -1009,10 +1077,10 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
         opener,
         deadline,
     )
-    text = capital_from_wikidata(place, search, claims, label)
+    city = entity_label(label, city_id)
+    text = render_capital(place, city, "Wikidata")
     if not text:
         return None
-    city = entity_label(label, city_id)
     return {
         "status": "ok",
         "sources": [
@@ -1031,9 +1099,10 @@ def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
     place = weather_place(query)
     if place is not None:
         return _weather(place, opener, deadline)
-    symbols = quote_symbols(query)
-    if symbols is not None:
-        quoted = _quote(symbols, opener, deadline)
+    ask = quote_ask(query)
+    symbol = _symbol(ask, opener, deadline) if ask else ""
+    if symbol is None or symbol:
+        quoted = _quote(symbol, opener, deadline) if symbol else None
         if quoted is not None:
             return quoted
         try:
@@ -1048,17 +1117,14 @@ def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
         place = capital_place(subject)
         if place:
             try:
-                found = _capital(place, opener, deadline)
+                return _capital(place, opener, deadline)
             except Exception:
-                found = None
-            if found is not None:
-                return found
-            return {
-                "status": "failed",
-                "sources": [],
-                "context": "",
-                "answer": LOOKUP_MISS,
-            }
+                return {
+                    "status": "failed",
+                    "sources": [],
+                    "context": "",
+                    "answer": LOOKUP_MISS,
+                }
         try:
             found = _wiki_fact(subject, opener, deadline)
         except Exception:
