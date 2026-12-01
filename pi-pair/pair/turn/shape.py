@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from pair.core.errors import friendly_error
 from pair.model.knobs import attachment_limit, inference_knobs, search_note_limit
 from pair.model.modes import PRO
-from pair.search.answer import news_query
+from pair.search.plan import news_query
 from pair.turn.calc import notes_for
 
 ATTACH_MARK = "\n\n---\n"

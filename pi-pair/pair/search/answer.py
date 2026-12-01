@@ -14,7 +14,10 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from pair.search.plan import news_query, understand
+
 NEWS_PREDICT = 120
+_QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY"})
 FACT_PREDICT = 104
 NO_FACT = "I couldn't find reliable information on that. Try other wording?"
 NOTE_SNIPPET = 160
@@ -32,26 +35,6 @@ DIRECT_READ_S = 8.0
 DIRECT_BUDGET_S = 8.5
 
 _WHO = re.compile(r"^(?:who|what) are you(?: anyway)?[?!.]*$", re.I)
-_WEATHER = re.compile(r"\b(?:weather|forecast)\b", re.I)
-_CASUAL = re.compile(
-    r"\b(?:nice|lovely|beautiful|good|bad|great)\s+weather\b|\bweather\s+on\b",
-    re.I,
-)
-_PLACE = re.compile(
-    r"\b(?:what'?s|what is|whats|the|today|tonight|tomorrow|now|current|"
-    r"please|weather|forecast|like|in|for|at|this|week|how|is|it|going|"
-    r"to|be|tell|me|about|show|latest)\b",
-    re.I,
-)
-_QUOTE_WORD = re.compile(
-    r"\b(?:price|prices|quote|stock|stocks|share|shares|crypto)\b",
-    re.I,
-)
-_NEWS_WORD = re.compile(r"\b(?:news|headline|headlines)\b", re.I)
-_FACT_OF = re.compile(
-    r"^(?:what|who)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+?\s+of\s+\S.*?)\s*$",
-    re.I,
-)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _STOP = frozenset({"the", "a", "an", "of", "is", "was", "are", "were"})
 _FACT = re.compile(
@@ -77,71 +60,6 @@ _MONTHS = (
     "Nov",
     "Dec",
 )
-# Words that frame a question without naming what it is about.
-_FRAME = frozenset(
-    "what whats what's which who is are was were the a an of for in at on to be "
-    "it going how much does do tell me about show get give please latest current "
-    "currently now today live right closing".split()
-)
-_QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY"})
-
-
-def _rest(text: str, extra: str = "") -> str:
-    """What is left of a question once its frame words are dropped."""
-    skip = _FRAME | set(extra.split())
-    words = re.findall(r"[\w.&'-]+", text or "")
-    kept = [word for word in words if word.lower().strip(".'") not in skip]
-    return " ".join(kept).strip(".,'")
-
-
-def news_query(text: str) -> bool:
-    return _NEWS_WORD.search(text or "") is not None
-
-
-def fact_subject(query: str) -> str:
-    """The 'X of Y' in a short what/who question. Empty for everything else."""
-    text = " ".join((query or "").split()).strip("?!.,;:\"'")
-    if not text or len(text) > 80 or news_query(text):
-        return ""
-    if capital_place(text) and len(text.split()) <= 8:
-        return text
-    match = _FACT_OF.match(text)
-    if not match:
-        return ""
-    subject = " ".join(match.group(1).split()).strip("?!.,;:\"'")
-    if not subject or len(subject) > 60 or len(subject.split()) > 8:
-        return ""
-    return subject
-
-
-_WH = re.compile(
-    r"(?:what|who|when|where|which|why|how\s+(?:many|much|old|tall|long|far|big|does|do|did)"
-    r"|tell\s+me|explain|describe|define|(?:give\s+me\s+)?(?:a\s+|some\s+)?(?:fun\s+|interesting\s+)?facts?)\b",
-    re.I,
-)
-# Personal, creative, or file requests are not looked up.
-_TASK = re.compile(
-    r"\b(?:write|code|script|function|poem|story|translate|summari[sz]e|rewrite|"
-    r"chart|plot|graph|pdf|docx?|xlsx|csv|files?|calculate|draw|diagram|you|your|"
-    r"i|i'm|my|we|our|this|that|it|these|those)\b|\d\s*[-+*/x×^%]\s*\d",
-    re.I,
-)
-_TOPIC_FRAME = "fun interesting fact facts explain describe define tell"
-
-
-def fact_topic(question: str) -> str:
-    """The subject of a short factual question. Empty for anything else.
-
-    Weather, prices, news, and tool or creative requests have their own routes.
-    """
-    text = " ".join((question or "").split()).strip("?!.,;:\"'")
-    if not text or len(text.split()) > 14 or not _WH.match(text):
-        return ""
-    blocked = (_TASK, _WEATHER, _QUOTE_WORD, _NEWS_WORD)
-    if any(pattern.search(text) for pattern in blocked):
-        return ""
-    topic = _rest(text, _TOPIC_FRAME)
-    return topic if any(len(word) > 2 for word in topic.split()) else ""
 
 
 def lead_sentences(text: str, cap: int) -> str:
@@ -154,46 +72,15 @@ def lead_sentences(text: str, cap: int) -> str:
     return out[:cap]
 
 
-_LEAD = re.compile(r"(?i)^(?:and|also|what about|how about|same for)\s+(.+?)[?!. ]*$")
-_TIME = re.compile(
-    r"(?i)\b(?:today|tonight|tomorrow|yesterday|this week(?:end)?|next week)\b"
-)
-_TAIL = re.compile(r"(?i)\b(?:of|in|for)\s+(?:the\s+)?([^?]+?)\s*[?!.]*$")
-
-
-def follow_query(prompt: str, prior: str) -> str:
-    """'and Germany?' after a capital question: the earlier question with the
-    slot it asked about swapped. Empty when this is not an elliptical follow-up.
-    """
-    match = _LEAD.match(" ".join((prompt or "").split()))
-    before = " ".join((prior or "").split()).strip(" ?!.")
-    if not match or not before or len(match.group(1).split()) > 4:
-        return ""
-    new = match.group(1)
-    if _TIME.fullmatch(new):
-        if _TIME.search(before):
-            return _TIME.sub(new, before, count=1)
-        return f"{before} {new}" if weather_place(before) is not None else ""
-    slots = (capital_place(before), weather_place(before), quote_ask(before))
-    slot = next((one for one in slots if one and one.lower() in before.lower()), "")
-    tail = _TAIL.search(before)
-    slot = slot or (tail.group(1) if tail else "")
-    if not slot:
-        return ""
-    return re.sub(re.escape(slot), lambda _m: new, before, count=1, flags=re.I)
-
-
 def needs_longer_lookup(query: str) -> bool:
     """Weather and quotes do two fetches. News and chat stay on the 4s budget."""
-    return weather_place(query) is not None or quote_ask(query) is not None
+    return understand(query).kind in ("weather", "quote")
 
 
 def direct_miss(query: str) -> str:
-    if weather_place(query) is not None:
-        return FORECAST_MISS
-    if quote_ask(query) is not None:
-        return QUOTE_MISS
-    return ""
+    return {"weather": FORECAST_MISS, "quote": QUOTE_MISS}.get(
+        understand(query).kind, ""
+    )
 
 
 def keep_direct_miss(query: str, found) -> dict:
@@ -216,27 +103,6 @@ def identity_line(prompt: str) -> str:
     if _WHO.match(" ".join((prompt or "").split())):
         return IDENTITY
     return ""
-
-
-def weather_place(query: str) -> str | None:
-    """Place to forecast, or None when this is not a forecast question."""
-    text = " ".join((query or "").split())
-    if not text or not _WEATHER.search(text) or _CASUAL.search(text):
-        return None
-    place = _PLACE.sub(" ", text)
-    place = re.sub(r"[?!.]+", " ", place)
-    place = " ".join(place.split())
-    return place or "Fremont"
-
-
-def quote_ask(query: str) -> str | None:
-    """The company, coin, or ticker a price question names. None for any other line."""
-    if not _QUOTE_WORD.search(query or ""):
-        return None
-    return (
-        _rest(query, "price prices quote quotes stock stocks share shares crypto")
-        or None
-    )
 
 
 def pick_symbol(payload, ask: str) -> str:
@@ -309,11 +175,6 @@ def _money(value, hint: int) -> str:
         return f"{float(value):,.{places}f}"
     except (TypeError, ValueError):
         return ""
-
-
-def weather_day(query: str) -> int:
-    """1 for tomorrow, else today."""
-    return 1 if re.search(r"\btomorrow\b", query or "", re.I) else 0
 
 
 def render_weather(place: dict, forecast: dict, day: int = 0) -> str:
@@ -544,13 +405,6 @@ def _words(text: str) -> list[str]:
     ]
 
 
-def capital_place(subject: str) -> str:
-    """The place a capital question names. Empty for any other question."""
-    if "capital" not in (subject or "").lower().split():
-        return ""
-    return _rest(subject, "capital city")
-
-
 def render_capital(place: str, capital: str, source: str) -> str:
     name = " ".join((place or "").split())
     city = " ".join((capital or "").split()).strip(" .")
@@ -735,7 +589,7 @@ def news_token_cap(prompt: str, note, max_tokens) -> int:
         return min(cap, FACT_PREDICT)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return cap
-    if not _NEWS_WORD.search(prompt or ""):
+    if not news_query(prompt):
         return cap
     return min(cap, NEWS_PREDICT)
 
@@ -749,6 +603,10 @@ def settle_search(prompt, note, max_tokens, grounded):
         return grounded, max_tokens
     if isinstance(note, dict) and note.get("answer"):
         return str(note["answer"]), max_tokens
-    if isinstance(note, dict) and note.get("status") != "ok" and fact_topic(prompt):
+    if (
+        isinstance(note, dict)
+        and note.get("status") != "ok"
+        and understand(prompt).kind == "topic"
+    ):
         return NO_FACT, max_tokens
     return None, news_token_cap(prompt, note, max_tokens)

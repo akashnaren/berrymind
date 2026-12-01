@@ -27,7 +27,6 @@ from pair.routes.memory import _memory_prompt
 from pair.routes.public_api import stamp
 from pair.routes.status import _claim_wait, listed_chat_models
 from pair.search.answer import (
-    follow_query,
     identity_line,
     settle_search,
     topic_note,
@@ -197,15 +196,13 @@ class ChatRoutes:
         self._queue_t0 = None
         self._smalltalk = False
 
-    def _arm_search(self, decision, prompt: str, force: bool, mesh: bool) -> bool:
+    def _arm_search(self, decision, force: bool, mesh: bool) -> bool:
         """Search a fresh fact or an explicit ask. Chat stays local."""
-        from pair.turn.shape import user_question
-
         if not mesh or not decision.search:
             return False
         self._decide_source = "user" if force else "keyword"
         self._decide_label = "search"
-        self._search_query = user_question(prompt).strip() or (prompt or "").strip()
+        self._search_query = decision.plan.query
         return True
 
     def _shape(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
@@ -490,9 +487,13 @@ class ChatRoutes:
             if isinstance(message, dict) and message.get("role", "user") == "user"
         ]
         prior_turn = len(asked) > 1
-        ask = (follow_query(prompt, asked[-2]) if prior_turn else "") or prompt
-        decision = decide(ask, forced=force_search, prior=prior_turn)
-        do_search = self._arm_search(decision, ask, force_search, mesh)
+        decision = decide(
+            prompt,
+            forced=force_search,
+            prior=prior_turn,
+            before=asked[-2] if prior_turn else "",
+        )
+        do_search = self._arm_search(decision, force_search, mesh)
         temperature = _cap_temperature(temperature, do_search)
         who = identity_line(prompt)
         if who:

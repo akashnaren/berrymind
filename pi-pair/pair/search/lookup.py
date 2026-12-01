@@ -35,30 +35,22 @@ from pair.search.answer import (
     FORECAST_MISS,
     LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    capital_place,
     capital_qid,
     coordinates,
     entity_label,
     extract_fact,
-    fact_subject,
-    fact_topic,
     lead_sentences,
-    needs_longer_lookup,
     news_answer,
-    news_query,
     pack_results,
     pick_entity,
     pick_place,
     pick_symbol,
-    quote_ask,
     quote_from_stooq,
     quote_from_yahoo,
     quote_miss,
     render_capital,
     render_quote,
     render_weather,
-    weather_day,
-    weather_place,
 )
 from pair.search.html_text import (
     parse_ddg_page,
@@ -66,6 +58,7 @@ from pair.search.html_text import (
     parse_news_rss,
     parse_wiki_search,
 )
+from pair.search.plan import Plan, news_query, understand
 
 NEWS_URL = "https://news.google.com/rss/search"
 WIKI_URL = "https://en.wikipedia.org/w/rest.php/v1/search/page"
@@ -236,15 +229,7 @@ _SESSION_MAX = 8
 
 def _cache_key(text: str) -> str:
     """The folded query and the kind of lookup it runs, so kinds never share a row."""
-    if weather_place(text) is not None:
-        kind = "weather"
-    elif quote_ask(text) is not None:
-        kind = "quote"
-    elif fact_subject(text) or fact_topic(text):
-        kind = "fact"
-    else:
-        kind = "news" if news_query(text) else "web"
-    return kind + "|" + text.casefold()
+    return understand(text).cache_kind + "|" + text.casefold()
 
 
 def _web_get(text: str) -> dict | None:
@@ -1132,49 +1117,40 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
     }
 
 
-def _direct(query: str, opener, limit: int, deadline: float) -> dict | None:
-    place = weather_place(query)
-    if place is not None:
-        return _weather(place, opener, deadline, weather_day(query))
-    ask = quote_ask(query)
-    symbol = _symbol(ask, opener, deadline) if ask else ""
-    if symbol is None or symbol:
-        quoted = _quote(symbol, opener, deadline) if symbol else None
-        if quoted is not None:
-            return quoted
+def _priced(plan: Plan, opener, limit: int, deadline: float) -> dict | None:
+    """A quote. None when Yahoo knows no such name, so the web can answer."""
+    symbol = _symbol(plan.entity, opener, deadline)
+    if symbol == "":
+        return None
+    quoted = _quote(symbol, opener, deadline) if symbol else None
+    if quoted is not None:
+        return quoted
+    try:
+        rows = _collect(plan.query, opener, limit, deadline)
+    except Exception:
+        rows = []
+    packed = _pack(rows, min(limit, 2)) if rows else _failed()
+    packed["answer"] = quote_miss(packed.get("sources") or [])
+    return packed
+
+
+def _direct(plan: Plan, opener, limit: int, deadline: float) -> dict | None:
+    """Retrieve from the source the plan names. None sends the line to web search."""
+    if plan.kind == "weather":
+        return _weather(plan.entity, opener, deadline, plan.day)
+    if plan.kind == "quote":
+        return _priced(plan, opener, limit, deadline)
+    if plan.kind in ("capital", "fact", "topic"):
+        fetch = {"capital": _capital, "fact": _wiki_fact, "topic": _wiki_topic}
         try:
-            rows = _collect(query, opener, limit, deadline)
+            found = fetch[plan.kind](plan.entity, opener, deadline)
         except Exception:
-            rows = []
-        packed = _pack(rows, min(limit, 2)) if rows else _failed()
-        packed["answer"] = quote_miss(packed.get("sources") or [])
-        return packed
-    subject = fact_subject(query)
-    if subject:
-        place = capital_place(subject)
-        if place:
-            try:
-                return _capital(place, opener, deadline)
-            except Exception:
-                return {
-                    "status": "failed",
-                    "sources": [],
-                    "context": "",
-                    "answer": LOOKUP_MISS,
-                }
-        try:
-            found = _wiki_fact(subject, opener, deadline)
-        except Exception:
-            found = None
-        if found is not None:
-            return found
-        return {"status": "failed", "sources": [], "context": "", "answer": LOOKUP_MISS}
-    topic = fact_topic(query)
-    if topic:
-        try:
-            return _wiki_topic(topic, opener, deadline)
-        except Exception:
-            return None
+            found = (
+                None if plan.kind == "topic" else {**_failed(), "answer": LOOKUP_MISS}
+            )
+        if found is None and plan.kind == "fact":
+            return {**_failed(), "answer": LOOKUP_MISS}
+        return found
     return None
 
 
@@ -1189,16 +1165,17 @@ def lookup_web(query: str, opener=None, *, limit: int | None = None) -> dict:
         cached = _web_get(text)
         if cached is not None:
             return cached
-    budget = STRUCTURED_BUDGET if needs_longer_lookup(text) else TOTAL_BUDGET
+    plan = understand(text)
+    budget = STRUCTURED_BUDGET if plan.kind in ("weather", "quote") else TOTAL_BUDGET
     deadline = time.monotonic() + budget
     try:
-        direct = _direct(text, opener, count, deadline)
+        direct = _direct(plan, opener, count, deadline)
     except Exception:
         direct = None
     if direct is not None:
         if cacheable:
             ttl = None
-            if weather_place(text) and direct.get("status") == "ok":
+            if plan.kind == "weather" and direct.get("status") == "ok":
                 ttl = WEATHER_TTL
             _web_put(text, direct, ttl)
         return direct

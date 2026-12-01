@@ -14,13 +14,9 @@ from urllib.parse import parse_qs, urlparse
 from pair.search import lookup as search
 from pair.search.answer import (
     LOOKUP_MISS,
-    capital_place,
-    fact_subject,
-    fact_topic,
-    follow_query,
-    quote_ask,
 )
 from pair.search.lookup import lookup_web
+from pair.search.plan import understand
 from tests.search.test_answer import _Resp
 
 
@@ -159,7 +155,7 @@ class Places(unittest.TestCase):
     def test_capital_picks_the_hit_with_a_capital_then_the_most_sitelinks(self):
         for prompt, place, city in CAPITALS:
             with self.subTest(prompt):
-                self.assertEqual(capital_place(fact_subject(prompt)), place)
+                self.assertEqual(understand(prompt).entity, place)
                 answer = lookup_web(prompt, opener=opener)["answer"]
                 self.assertEqual(
                     answer, f"The capital of {place} is {city}. (Wikidata)"
@@ -185,8 +181,9 @@ class Places(unittest.TestCase):
         self.assertEqual(OPENED[-1], ("12.5", "-45.25"))
 
     def test_company_names_resolve_through_yahoo_search(self):
-        self.assertEqual(quote_ask("What's the Zorp stock price?"), "Zorp")
-        self.assertEqual(quote_ask("what is the capital of France"), None)
+        plan = understand("What's the Zorp stock price?")
+        self.assertEqual((plan.kind, plan.entity), ("quote", "Zorp"))
+        self.assertNotEqual(understand("what is the capital of France").kind, "quote")
         for prompt, symbol in (
             ("Zorp stock price", "ZRPC"),
             ("price of quibcoin", "QBC-USD"),
@@ -206,53 +203,40 @@ class Places(unittest.TestCase):
         self.assertTrue(found["context"].endswith(". (Wikipedia)"))
         for prompt in ("tell me about mercury", "what is a zebra"):
             with self.subTest(prompt):
-                self.assertIsNone(search._direct(prompt, opener, 3, 1e12))
+                self.assertIsNone(search._direct(understand(prompt), opener, 3, 1e12))
 
-    def test_fact_topic_separates_facts_from_everything_else(self):
-        for prompt, topic in (
-            ("fun fact about owls", "owls"),
-            ("How does a transistor work?", "transistor work"),
-            ("who invented the telephone", "invented telephone"),
+    def test_understand_separates_topics_from_everything_else(self):
+        for prompt, kind in (
+            ("fun fact about owls", "topic"),
+            ("How does a transistor work?", "topic"),
+            ("who invented the telephone", "topic"),
+            ("write a poem about owls", "web"),
+            ("what is 12*4", "web"),
+            ("what do you think of my plan", "web"),
+            ("weather in Oakland today", "weather"),
+            ("what is the latest news", "news"),
+            ("hello there", "web"),
         ):
-            self.assertEqual(fact_topic(prompt), topic)
-        for prompt in (
-            "write a poem about owls",
-            "what is 12*4",
-            "what do you think of my plan",
-            "weather in Oakland today",
-            "what is the latest news",
-            "hello there",
-        ):
-            self.assertEqual(fact_topic(prompt), "", prompt)
+            self.assertEqual(understand(prompt).kind, kind, prompt)
 
     def test_follow_ups_swap_the_slot_of_the_previous_question(self):
         for prompt, before, rewritten in (
-            (
-                "and Zorland?",
-                "What is the capital of Vell?",
-                "What is the capital of Zorland",
-            ),
-            (
-                "what about Brightport",
-                "weather in Vell today",
-                "weather in Brightport today",
-            ),
-            (
-                "what about tomorrow",
-                "weather in Vell today",
-                "weather in Vell tomorrow",
-            ),
-            ("and Zorp?", "Quibcoin stock price", "Zorp stock price"),
-            (
-                "how about Zorland",
-                "who is the mayor of Vell",
-                "who is the mayor of Zorland",
-            ),
-            ("and then some", "fun fact about owls", ""),
-            ("Zorland", "What is the capital of Vell?", ""),
+            ("and Zorland?", "What is the capital of Vell?", "capital|Zorland"),
+            ("what about Brightport", "weather in Vell today", "weather|Brightport"),
+            ("what about tomorrow", "weather in Vell today", "weather|Vell|1"),
+            ("and Zorp?", "Quibcoin stock price", "quote|Zorp"),
+            ("and then some", "fun fact about owls", "web|"),
+            ("Zorland", "What is the capital of Vell?", "web|"),
         ):
             with self.subTest(prompt):
-                self.assertEqual(follow_query(prompt, before), rewritten)
+                plan = understand(prompt, before)
+                got = f"{plan.kind}|{plan.entity}" + (
+                    f"|{plan.day}" if plan.day else ""
+                )
+                if rewritten.startswith("web|"):
+                    self.assertEqual(plan.query, prompt)
+                else:
+                    self.assertEqual(got, rewritten)
 
     def test_miss_text_names_no_source(self):
         def down(request, timeout=None):

@@ -15,11 +15,9 @@ from pair.search.answer import (
     IDENTITY,
     LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    capital_place,
     capital_qid,
     direct_miss,
     extract_fact,
-    fact_subject,
     ground_reply,
     identity_line,
     keep_direct_miss,
@@ -33,6 +31,7 @@ from pair.search.answer import (
     render_weather,
 )
 from pair.search.lookup import lookup_web
+from pair.search.plan import understand
 
 _GEO = {
     "results": [
@@ -349,7 +348,7 @@ class DirectAnswers(unittest.TestCase):
                         self.assertEqual(identity_line(prompt), expected)
                         self.assertEqual(identity_line("who are you"), expected)
                         self.assertEqual(identity_line("Hi!"), "")
-                        self.assertEqual(fact_subject(prompt), "")
+                        self.assertFalse(understand(prompt).structured)
                     else:
                         raise AssertionError(prompt)
             self.assertEqual(
@@ -403,7 +402,7 @@ class DirectAnswers(unittest.TestCase):
                             found["sources"][0]["url"],
                             "https://www.wikidata.org/wiki/Q3114",
                         )
-                        self.assertEqual(fact_subject("What is 2+2?"), "")
+                        self.assertFalse(understand("What is 2+2?").structured)
             search._web_put(
                 "Fremont weather",
                 {
@@ -438,11 +437,14 @@ class DirectAnswers(unittest.TestCase):
             render_capital("Japan", "Tokyo", "Wikidata"),
             "The capital of Japan is Tokyo. (Wikidata)",
         )
-        self.assertEqual(capital_place("capital of Australia"), "Australia")
-        self.assertEqual(fact_subject("Capital of Australia"), "Capital of Australia")
-        self.assertEqual(fact_subject("capital of California"), "capital of California")
-        self.assertEqual(capital_place("capital of the United States"), "United States")
-        self.assertEqual(capital_place("president of France"), "")
+        for text, kind, entity in (
+            ("capital of Australia", "capital", "Australia"),
+            ("Capital of California", "capital", "California"),
+            ("capital of the United States", "capital", "United States"),
+        ):
+            plan = understand(text)
+            self.assertEqual((plan.kind, plan.entity), (kind, entity), text)
+        self.assertNotEqual(understand("president of France").kind, "capital")
         self.assertEqual(
             capital_qid(
                 {
