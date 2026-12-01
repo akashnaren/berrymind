@@ -30,10 +30,16 @@ from pair.flywheel.publish import (
     sync_public_labels,
 )
 from pair.mesh.guard import may_generate
-from pair.mesh.offload import lookup_for_brain, mesh_config, search_timeouts
+from pair.mesh.offload import (
+    lookup_for_brain,
+    lookup_remote,
+    mesh_config,
+    search_timeouts,
+)
 from pair.routes import reply as reply_routes
 from pair.routes import search as search_routes
-from pair.routes.search import SEARCH_BODY_CAP
+from pair.routes.search import SEARCH_BODY_CAP, _begin_lookup
+from pair.search.answer import DIRECT_READ_S
 from pair.server import make_server
 from tests.support.paths import ROOT
 
@@ -212,7 +218,7 @@ class MeshRoles(unittest.TestCase):
         self.assertLessEqual(read_s, 12.0)
         connect, read_s = search_timeouts()
         self.assertEqual(connect, 0.6)
-        self.assertEqual(read_s, 3.0)
+        self.assertEqual(read_s, 4.5)
 
 
 class SearchRouting(unittest.TestCase):
@@ -300,7 +306,8 @@ class SearchRouting(unittest.TestCase):
             return {"status": "failed", "sources": [], "context": ""}
 
         started = time.perf_counter()
-        found = lookup_for_brain("bench height", local=fake)
+        with mock.patch("pair.mesh.offload.budget", return_value=0.0):
+            found = lookup_for_brain("bench height", local=fake)
         elapsed = time.perf_counter() - started
         self.assertLess(elapsed, 1.0)
         self.assertEqual(found["via"], "local")
@@ -354,6 +361,44 @@ class SearchRouting(unittest.TestCase):
         self.assertEqual(found["via"], "pi2")
         self.assertEqual(found["status"], "failed")
         self.assertEqual(local, [])
+
+    def test_read_and_join_follow_the_lookup_budget(self):
+        """A 4s lookup is not cut at 3s. Weather keeps the long read."""
+        rows = (
+            ("capital of France", 4.5, False),
+            ("Fremont weather", DIRECT_READ_S, True),
+        )
+        self._peer(9)
+        for query, floor, long in rows:
+            seen = {}
+
+            def post(url, payload, connect_s, read_s, seen=seen):
+                seen["read"] = read_s
+                raw = json.dumps(
+                    {"status": "ok", "sources": [], "context": "n"}
+                ).encode()
+                return 200, raw
+
+            with mock.patch("pair.mesh.offload._http_post", post):
+                found = lookup_remote(query)
+            read_s = seen["read"]
+            self.assertEqual(found["status"], "ok", query)
+            self.assertGreaterEqual(read_s, floor, query)
+            self.assertLessEqual(read_s, 12.0, query)
+            if long:
+                self.assertGreaterEqual(read_s, DIRECT_READ_S, query)
+            else:
+                self.assertGreater(read_s, 3.0, query)
+                self.assertLess(read_s, DIRECT_READ_S, query)
+            started = time.monotonic()
+            with mock.patch(
+                "pair.routes.search.lookup_for_brain",
+                return_value={"status": "failed", "sources": [], "context": ""},
+            ):
+                job = _begin_lookup(query, "qwen3:0.6b")
+            span = job["deadline"] - started
+            job["thread"].join(1)
+            self.assertGreaterEqual(span + 0.05, read_s + 0.5, query)
 
     def test_garbage_remote_falls_back(self):
         port = _listen(self.servers, GarbageSearch)
