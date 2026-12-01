@@ -826,12 +826,32 @@ class TurnHttp(unittest.TestCase):
         except urllib.error.HTTPError as error:
             return error.code, error.headers, json.loads(error.read().decode() or "{}")
 
+    def test_a_chart_with_its_data_in_the_request_skips_the_model(self):
+        port = self._pi4()
+        posts = OllamaFake.posts
+        prompt = "plot a bar chart of picnic foods with apples at 2 and bread at 4"
+        status, _headers, body = self._post(
+            port,
+            {
+                "messages": [{"role": "user", "content": prompt}],
+                "stream": False,
+                "web_search": False,
+            },
+            {"X-Pi-Target": "pi4", "X-Pi-Mesh": "on"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(OllamaFake.posts, posts)
+        self.assertEqual(
+            body["choices"][0]["message"]["content"],
+            "```plot\n| label | value |\n| --- | --- |\n| apples | 2 |\n| bread | 4 |\n```",
+        )
+
     def test_plot_stays_on_flash_and_uses_the_model(self):
         OllamaFake.catalog = [FLASH_MODEL, PRO_MODEL]
         runtime.reset_health()
         port = self._pi4()
         self.search_calls.clear()
-        prompt = "plot a bar chart of picnic foods with apples at 2 and bread at 4"
+        prompt = "plot a bar chart of picnic foods by popularity"
         posts = OllamaFake.posts
         status, _headers, body = self._post(
             port,
@@ -1845,7 +1865,10 @@ class TurnHttp(unittest.TestCase):
             {"X-Pi-Target": "pi4", "X-Pi-Mesh": "on"},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(body["choices"][0]["message"]["content"], invented)
+        self.assertEqual(
+            body["choices"][0]["message"]["content"],
+            invented + "\n\nSources: example.com",
+        )
         self.assertEqual(ScriptOllama.posts, 1)
         self.assertEqual(self.search_calls, ["look up horror movies"])
         hinted = "\n".join(

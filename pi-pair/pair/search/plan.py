@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from pair.turn import calc, chart
+
 _WEATHER = re.compile(r"\b(?:weather|forecast)\b", re.I)
 _CASUAL = re.compile(
     r"\b(?:nice|lovely|beautiful|good|bad|great)\s+weather\b|\bweather\s+on\b", re.I
@@ -25,7 +27,7 @@ _ATTR_OF = re.compile(
     re.I,
 )
 _HOW_ADJ = re.compile(
-    r"^how\s+(tall|high|long|wide|deep|heavy)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+)$",
+    r"^how\s+(tall|high|long|wide|deep|heavy|far|fast)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+)$",
     re.I,
 )
 _ADJ_NOUN = {
@@ -35,7 +37,22 @@ _ADJ_NOUN = {
     "wide": "width",
     "deep": "depth",
     "heavy": "mass",
+    "far": "distance",
+    "fast": "speed",
 }
+MEASURES = frozenset(
+    "distance speed elevation altitude height length width depth weight mass population area "
+    "temperature size diameter radius age volume density cost price".split()
+)
+_MEASURE_TO = re.compile(
+    r"^(?:(?:what|how)\s+(?:is|was)\s+)?(?:the\s+)?("
+    + "|".join(sorted(MEASURES))
+    + r")\s+(?:to|from|between)\s+(?:the\s+)?(.+)$",
+    re.I,
+)
+_WHAT_DOES = re.compile(
+    r"^what\s+(\w+)\s+(?:does|do|did)\s+(?:the\s+)?(.+?)\s+(?:use|have|speak)$", re.I
+)
 _WHO_DID = re.compile(r"^who\s+(\w{3,}?)(?:ed|d)\s+(?:the\s+)?(.+)$", re.I)
 _WHEN_DID = re.compile(
     r"^when\s+(?:did|was|were|is)\s+(?:the\s+)?(.+?)\s+"
@@ -87,11 +104,16 @@ _LOOKUP_KINDS = {"weather": "weather", "quote": "quote", "news": "news", "web": 
 
 @dataclass(frozen=True)
 class Plan:
-    kind: str  # weather, quote, capital, fact, topic, news, or web
+    kind: str  # weather, quote, capital, fact, topic, news, web, or direct
     entity: str  # the place, name, subject, or topic to look up
     query: str  # the line after follow-up resolution
     day: int = 0  # 0 today, 1 tomorrow (weather)
     attr: str = ""  # fact: the property asked (height, founded); topic: "explain"
+
+    @property
+    def numeric(self) -> bool:
+        """The answer is a number with a unit."""
+        return self.attr in MEASURES or self.query.lower().startswith("how ")
 
     @property
     def cache_kind(self) -> str:
@@ -101,6 +123,11 @@ class Plan:
     def structured(self) -> bool:
         """Answered by a named source, not by searching the web."""
         return self.kind in ("weather", "quote", "capital", "fact", "topic")
+
+    @property
+    def local(self) -> bool:
+        """Answered here, with no lookup and no model."""
+        return self.kind == "direct"
 
 
 def rest(text: str, extra: str = "") -> str:
@@ -158,6 +185,8 @@ def attribute(line: str) -> tuple[str, str] | None:
         (_HOW_ADJ, lambda m: (m[2], _ADJ_NOUN[m[1].lower()])),
         (_WHEN_DID, lambda m: (m[1], _WHEN_NOUN[m[2].lower()])),
         (_WHO_DID, lambda m: (m[2], m[1])),
+        (_MEASURE_TO, lambda m: (m[2], m[1])),
+        (_WHAT_DOES, lambda m: (m[2], m[1])),
         (_ATTR_OF, lambda m: (m[2], m[1])),
     ):
         match = pattern.match(line)
@@ -172,6 +201,9 @@ def attribute(line: str) -> tuple[str, str] | None:
 def _classify(text: str, query: str) -> Plan:
     query = query or text
     line = _clean(query)
+    local = calc.answer(line) or chart.reply(line)
+    if local:
+        return Plan("direct", local, query)
     if _WEATHER.search(query) and not _CASUAL.search(query):
         place = rest(re.sub(r"[?!.]+", " ", query), "weather forecast") or "Fremont"
         return Plan("weather", place, query, 1 if "tomorrow" in query.lower() else 0)

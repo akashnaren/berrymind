@@ -585,7 +585,10 @@ class ChatOffload(unittest.TestCase):
         port = self._arm(search_port, ollama_port)
         status, body = self._chat(port, "on")
         self.assertEqual(status, 200)
-        self.assertEqual(body["choices"][0]["message"]["content"], "local answer")
+        self.assertEqual(
+            body["choices"][0]["message"]["content"],
+            "local answer\n\nSources: example.com",
+        )
         self.assertEqual(self.local_calls, [])
         self.assertEqual(OllamaPage.posts, 1)
         blob = json.dumps(OllamaPage.last_payload)

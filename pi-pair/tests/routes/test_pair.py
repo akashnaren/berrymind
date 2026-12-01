@@ -1133,14 +1133,17 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(body["pi_search"], "ok")
         self.assertEqual(body["pi_sources"][0]["url"], "https://example.com/bench")
         self.assertEqual(headers.get("X-Pi-Search"), "ok")
-        self.assertEqual(body["choices"][0]["message"]["content"], "hello from peer")
+        self.assertEqual(
+            body["choices"][0]["message"]["content"],
+            "hello from peer\n\nSources: example.com",
+        )
         queued = (
             Path(os.environ["PI_PAIR_DATA"]) / "train" / "pending" / "queue.jsonl"
         ).read_text()
         row = json.loads(queued.strip().splitlines()[-1])
         self.assertEqual(row["prompt"], prompt)
         self.assertNotIn("snippet", row["prompt"])
-        self.assertEqual(row["answer"], "hello from peer")
+        self.assertEqual(row["answer"], "hello from peer\n\nSources: example.com")
 
     def test_failed_search_still_answers_locally(self):
         OllamaFake.decide = "SEARCH"
@@ -1936,7 +1939,8 @@ class PairHttp(unittest.TestCase):
         self.assertNotIn("searching", body["pi_stages"])
         self.assertNotIn("pi_decide", body)
         self.assertNotIn("gate_ms", body.get("pi_timing") or {})
-        self.assertEqual(OllamaFake.posts, 1)
+        self.assertEqual(OllamaFake.posts, 0)
+        self.assertEqual(body["choices"][0]["message"]["content"], "2+2 = 4")
 
     def test_stream_search_keeps_the_status_order(self):
         OllamaFake.decide = "SEARCH"

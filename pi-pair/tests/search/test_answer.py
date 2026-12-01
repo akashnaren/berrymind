@@ -513,7 +513,7 @@ class DirectAnswers(unittest.TestCase):
 
             calls = []
 
-            def fetch(url, opener, timeout, cap, data=None):
+            def fetch(url, opener, timeout, cap, data=None, pooled=True):
                 calls.append(timeout)
                 self.assertGreater(timeout, search.SEARCH_TIMEOUT)
                 self.assertLessEqual(timeout, STRUCTURED_BUDGET + 0.05)
@@ -612,7 +612,14 @@ class DirectAnswers(unittest.TestCase):
                     state = {"n": 0}
 
                     def fetch(
-                        url, opener, timeout, cap, data=None, fails=fails, state=state
+                        url,
+                        opener,
+                        timeout,
+                        cap,
+                        data=None,
+                        pooled=True,
+                        fails=fails,
+                        state=state,
                     ):
                         if "geocoding-api.open-meteo.com" in url:
                             state["n"] += 1

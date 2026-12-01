@@ -22,7 +22,7 @@ from pair.routes import reply as reply_routes
 from pair.routes import search as search_routes
 from pair.search.answer import FACT_PREDICT, NO_FACT
 from pair.server import make_server
-from pair.turn.shape import GROUNDED_RULE, SMALLTALK
+from pair.turn.shape import GROUNDED_RULE, smalltalk_messages
 from tests.support.fakes import _start
 
 CAPITAL = "The capital of France is Paris. (Wikidata)"
@@ -243,14 +243,8 @@ class MultiTurn(unittest.TestCase):
             if route == "smalltalk":
                 self.assertNotIn("paris", call["injected"], label)
                 self.assertNotIn("germany", call["injected"], label)
-                self.assertEqual(
-                    call["rows"],
-                    [
-                        {"role": "system", "content": SMALLTALK},
-                        {"role": "user", "content": prompt},
-                    ],
-                    label,
-                )
+                self.assertEqual(call["rows"], smalltalk_messages(prompt), label)
+                self.assertEqual(call["rows"][-1]["content"], prompt, label)
             elif route == "grounded":
                 self.assertEqual(len(call["rows"]), 2, label)
                 self.assertIn("270 degrees", call["injected"], label)

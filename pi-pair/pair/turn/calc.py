@@ -195,3 +195,26 @@ def notes_for(text: str) -> str | None:
     if not lines:
         return None
     return "\n".join(lines)
+
+
+_ASK = re.compile(
+    r"^(?:what(?:'s|\s+is)|calculate|compute|solve|evaluate|how\s+much\s+is)\s+",
+    re.I,
+)
+_PERCENT_WORD = re.compile(r"(\d)\s*(?:percent|per\s*cent)\b", re.I)
+
+
+def answer(text: str) -> str | None:
+    """'17% of 340' or 'what is 12*4' alone on the line: the sum, with no model."""
+    core = _ASK.sub("", " ".join((text or "").split())).strip(" ?!.=")
+    core = _PERCENT_WORD.sub(r"\1%", core)
+    expr = _percent_product(core)
+    if not core or not all(char in _ALLOWED for char in expr):
+        return None
+    if _DATE.search(expr) or _phone_like(expr) or not _has_operator(_normalize(expr)):
+        return None
+    shown = _evaluate(_normalize(expr))
+    if shown is None:
+        return None
+    shown_expr = re.sub(r"(?<=\d),(?=\d)", "", " ".join(core.split()))
+    return f"{shown_expr} = {shown}"
