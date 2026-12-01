@@ -286,7 +286,7 @@ GROUNDED_RULE = (
     "with one name per line, using only names that appear in the notes, never a page title. "
     "Otherwise answer in one to three short sentences. "
     "Do not invent a number, a price, or a date. "
-    "If the notes do not answer the question, say so in one sentence."
+    "If the notes do not answer the question, reply with the one word NONE."
 )
 NO_RESULTS_RULE = (
     "The lookup found nothing useful. Tell the user in one short sentence that you could "

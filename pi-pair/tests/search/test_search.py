@@ -750,3 +750,75 @@ class PageReads(unittest.TestCase):
         self.assertNotIn(
             "Claude Monet", lookup_web("painters x", opener=opener)["context"]
         )
+
+
+class NamedSourceBesideSearch(unittest.TestCase):
+    """A named source answers only when the web pages agree, or say nothing."""
+
+    _FOUND = {
+        "status": "ok",
+        "sources": [
+            {"title": "Vietnam", "url": "https://w.example/v", "source": "Wikidata"}
+        ],
+        "context": "x",
+        "answer": "The capital of Vietnam is Hanoi. (Wikidata)",
+    }
+    _PAGE = {"title": "Vietnam", "url": "https://a.example/v", "snippet": "{}"}
+
+    def _lookup(self, text, rows, found=None):
+        with (
+            mock.patch.object(search, "_direct", return_value=found or self._FOUND),
+            mock.patch.object(search, "_collect", return_value=rows) as collect,
+        ):
+            return search.lookup_web(text, opener=object()), collect
+
+    def test_the_answer_stands_when_the_pages_say_it(self):
+        rows = [{**self._PAGE, "snippet": "Hanoi is the capital."}]
+        found, _ = self._lookup("capital of Vietnam", rows)
+        self.assertEqual(found, self._FOUND)
+
+    def test_the_answer_stands_when_there_are_no_pages(self):
+        found, _ = self._lookup("capital of Vietnam", [])
+        self.assertEqual(found, self._FOUND)
+
+    def test_the_pages_win_when_they_never_say_it(self):
+        rows = [{**self._PAGE, "snippet": "Saigon is the largest city."}]
+        found, _ = self._lookup("capital of Vietnam", rows)
+        self.assertNotIn("answer", found)
+        self.assertEqual(found["sources"][0]["url"], "https://a.example/v")
+
+    def test_a_wikipedia_lead_is_one_more_source_not_the_answer(self):
+        lead = {
+            "status": "ok",
+            "sources": [
+                {
+                    "title": "Vietnam (country overview)",
+                    "url": "https://w.example/v",
+                    "source": "Wikipedia",
+                }
+            ],
+            "context": "Vietnam is a country.",
+            "answer": "Vietnam is a country. (Wikipedia)",
+        }
+        rows = [{**self._PAGE, "snippet": "Hanoi is the capital."}]
+        found, _ = self._lookup("capital of Vietnam", rows, lead)
+        self.assertNotIn("answer", found)
+        self.assertEqual(len(found["sources"]), 2)
+
+    def test_a_failed_live_lookup_falls_to_the_pages(self):
+        failed = {
+            "status": "failed",
+            "sources": [],
+            "context": "",
+            "answer": "no quote",
+        }
+        rows = [{**self._PAGE, "snippet": "It costs $499."}]
+        found, collect = self._lookup("Apple stock price", rows, failed)
+        self.assertNotIn("answer", found)
+        collect.assert_called_once()
+
+    def test_a_live_answer_does_not_wait_for_the_pages(self):
+        live = {"status": "ok", "sources": [], "context": "", "answer": "49F"}
+        found, collect = self._lookup("weather in Portland", [], live)
+        self.assertEqual(found["answer"], "49F")
+        collect.assert_not_called()

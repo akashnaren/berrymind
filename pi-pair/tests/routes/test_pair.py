@@ -1206,6 +1206,7 @@ class PairHttp(unittest.TestCase):
                     {"role": "user", "content": "And then?"},
                 ],
                 "stream": False,
+                "web_search": False,
             },
             {"X-Pi-Target": "auto", "X-Pi-Mesh": "on"},
         )
@@ -1877,14 +1878,14 @@ class PairHttp(unittest.TestCase):
             {"X-Pi-Target": "auto", "X-Pi-Mesh": "on"},
         )
 
-    def test_keyword_search_on_an_explicit_ask(self):
+    def test_a_turn_about_the_world_searches(self):
         from pair.turn.shape import NO_RESULTS_RULE
 
         OllamaFake.posts = 0
         OllamaFake.decide_posts = 0
         prompt = "Who is Natan Weitzman from Tesla - use your tools web search"
         port = self._pi4()
-        status, _headers, body = self._mesh_post(port, prompt, {"web_search": False})
+        status, _headers, body = self._mesh_post(port, prompt, {})
         self.assertEqual(status, 200)
         self.assertIn("searching", body["pi_stages"])
         self.assertEqual(self.search_calls, [prompt])
@@ -1892,7 +1893,7 @@ class PairHttp(unittest.TestCase):
         self.assertLessEqual(OllamaFake.last_payload["options"]["temperature"], 0.3)
         self.assertEqual(OllamaFake.last_payload["options"]["num_ctx"], 2048)
         self.assertEqual(body["pi_decide"], "search")
-        self.assertEqual(body["pi_decide_source"], "keyword")
+        self.assertEqual(body["pi_decide_source"], "user")
         self.assertEqual(body["pi_search_query"], prompt)
         self.assertEqual(OllamaFake.decide_posts, 0)
         self.assertEqual(OllamaFake.posts, 1)
@@ -1945,7 +1946,6 @@ class PairHttp(unittest.TestCase):
                     "messages": [{"role": "user", "content": prompt}],
                     "stream": True,
                     "pi_mesh": "on",
-                    "web_search": False,
                 }
             ).encode(),
             headers={
@@ -1962,7 +1962,7 @@ class PairHttp(unittest.TestCase):
         finals = [
             item
             for item in _sse_payloads(raw)
-            if item.get("pi_decide_source") == "keyword"
+            if item.get("pi_decide_source") == "user"
         ]
         self.assertEqual(finals[-1]["pi_decide"], "search")
         self.assertEqual(self.search_calls, [prompt])

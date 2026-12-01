@@ -1386,9 +1386,70 @@ def _direct(plan: Plan, opener, limit: int, deadline: float) -> dict | None:
     return None
 
 
+def _agrees(found: dict, question: str, results: list[dict]) -> bool:
+    """A named source's answer stands when the web pages say its value.
+
+    The value is what the answer adds to the question: its numbers, which must
+    all appear, or else its capitalized words after the first, of which one
+    must. No pages, or no value to check, agrees.
+    """
+    if not results:
+        return True
+    said = re.sub(r"\([^)]*\)\s*$", "", str(found.get("answer") or "").strip())
+    asked = set(re.findall(r"\w+", question.casefold()))
+    body = said.split(None, 1)[1] if " " in said else ""
+    numbers = {n.replace(",", "") for n in re.findall(r"\d[\d,]*", body)} - asked
+    names = {n.casefold() for n in re.findall(r"[A-Z]\w+", body)} - asked
+    pages = " ".join(f"{r.get('title', '')} {r.get('snippet', '')}" for r in results)
+    pages = re.sub(r"(?<=\d),(?=\d)", "", pages).casefold()
+    if numbers:
+        return all(n in pages for n in numbers)
+    return not names or any(n in pages for n in names)
+
+
+def _lead(found: dict) -> dict:
+    """A Wikipedia page the lookup read, as one more search result."""
+    source = (found.get("sources") or [{}])[0]
+    return {
+        "title": source.get("title", ""),
+        "url": source.get("url", ""),
+        "snippet": str(found.get("context") or "")[:SNIPPET_CAP],
+    }
+
+
+def _search(text: str, opener, count: int, deadline: float) -> list[dict]:
+    """Search results for a line. The instant-answer feed backs up an empty page."""
+    wide = min(MAX_RESULTS, max(count * 3, count))
+    try:
+        results = _collect(text, opener, wide, deadline)
+    except Exception:
+        results = []
+    if not results and time.monotonic() < deadline:
+        try:
+            results = _instant(text, opener, count, deadline)
+        except Exception:
+            results = []
+    return results
+
+
+def _named_outcome(direct, question: str, results: list[dict]):
+    """(answer, results): the named source's answer when it stands, else None
+    and the results, with a Wikipedia page it read added as one more result."""
+    if direct is None:
+        return None, results
+    ok = direct.get("status") == "ok"
+    wikidata = ok and (direct["sources"] or [{}])[0].get("source") == "Wikidata"
+    if not results or (wikidata and _agrees(direct, question, results)):
+        return direct, results
+    return None, [_lead(direct), *results] if ok and not wikidata else results
+
+
 def lookup_web(
     query: str, opener=None, *, limit: int | None = None, deep: bool | None = None
 ) -> dict:
+    """One web search for any question. A named source (Wikidata, a Wikipedia
+    page) runs beside it and answers only when the pages agree; a live weather
+    or quote answers at once, since no page can confirm a live number."""
     text = " ".join((query or "").split())[:QUERY_CAP]
     if not text:
         return _failed()
@@ -1402,27 +1463,34 @@ def lookup_web(
     plan = understand(text)
     budget = STRUCTURED_BUDGET if needs_longer_lookup(text) else TOTAL_BUDGET
     deadline = time.monotonic() + budget
-    try:
-        direct = _direct(plan, opener, count, deadline)
-    except Exception:
-        direct = None
+    side: dict = {}
+
+    def named() -> None:
+        try:
+            side["found"] = _direct(plan, opener, count, deadline)
+        except Exception:
+            side["found"] = None
+
+    named_thread = None
+    if plan.structured:
+        if plan.kind in ("weather", "quote"):
+            named()
+            if (side.get("found") or {}).get("status") == "ok":
+                if cacheable:
+                    ttl = WEATHER_TTL if plan.kind == "weather" else None
+                    _web_put(text, side["found"], ttl)
+                return side["found"]
+        else:
+            named_thread = threading.Thread(target=named, daemon=True)
+            named_thread.start()
+    results = _search(text, opener, count, deadline)
+    if named_thread is not None:
+        named_thread.join(max(0.0, deadline - time.monotonic()))
+    direct, results = _named_outcome(side.get("found"), plan.query, results)
     if direct is not None:
         if cacheable:
-            ttl = None
-            if plan.kind == "weather" and direct.get("status") == "ok":
-                ttl = WEATHER_TTL
-            _web_put(text, direct, ttl)
+            _web_put(text, direct)
         return direct
-    wide = min(MAX_RESULTS, max(count * 3, count))
-    try:
-        results = _collect(text, opener, wide, deadline)
-    except Exception:
-        results = []
-    if not results and time.monotonic() < deadline:
-        try:
-            results = _instant(text, opener, count, deadline)
-        except Exception:
-            results = []
     if not results:
         failed = _failed()
         if cacheable:

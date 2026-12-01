@@ -1,84 +1,119 @@
-"""The grounding decision, by behavior class: local, attribute, retrieve."""
+"""The turn decision: search unless the line is a closed local task."""
 
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
-from pair.turn.intent import ATTRIBUTE, LOCAL, RETRIEVE, decide
+from pair.turn import route as route_module
+from pair.turn.intent import ASK, CHAT, FOLLOW, TOOL, decide
+from pair.turn.route import CHAT as LABEL_CHAT
+from pair.turn.route import TASK, WORLD, label, route, standalone
+from pair.turn.shape import ATTACH_MARK
 
-# Closed tasks never reach the world. One thing plus one property tries its
-# resolver first. Everything else about the world retrieves when Search is on.
-_ROWS = (
-    # prompt, forced, grounding
-    ("hi there", True, LOCAL),
-    ("who are you", True, LOCAL),
-    ("write a poem about owls", True, LOCAL),
-    ("what do you think of my plan", True, LOCAL),
-    ("I loved a film last night", True, LOCAL),
-    ("What is 2+2?", True, LOCAL),
-    ("capital of Vietnam", True, ATTRIBUTE),
-    ("capital of Vietnam", False, ATTRIBUTE),
-    ("how tall is Denali", True, ATTRIBUTE),
-    ("weather in Fremont today", True, ATTRIBUTE),
-    ("weather in Fremont today", False, LOCAL),
-    ("latest Nvidia stock price", True, ATTRIBUTE),
-    ("Who is Barack Obama", True, ATTRIBUTE),
-    ("what is photosynthesis", True, RETRIEVE),
-    ("what is photosynthesis", False, LOCAL),
-    ("how a lock works", True, RETRIEVE),
-    ("who is leading the league", True, RETRIEVE),
-    ("5 films about space", True, RETRIEVE),
-    ("what are the largest cities", True, RETRIEVE),
-    ("best films of 2025", True, RETRIEVE),
-    ("latest news about the bank", True, RETRIEVE),
-    ("search for raspberry pi news", False, RETRIEVE),
+# model word, label
+_WORDS = (
+    ("smalltalk", "chat"),
+    ("Smalltalk.", "chat"),
+    ("edit", "task"),
+    ("question", "world"),
+    ("Question: top 5 films", "world"),
+    ("summarize", "world"),
+    ("", "world"),
 )
-# prompt, previous user line, previous answer, grounding, resolved line
-_FOLLOW = (
-    (
-        "and Denmark?",
-        "capital of Sweden",
-        "Stockholm.",
-        ATTRIBUTE,
-        "capital of Denmark",
-    ),
-    ("and then?", "what changed", "A short note.", LOCAL, "and then?"),
-    ("make it shorter", "what changed", "A short note.", LOCAL, "make it shorter"),
-    (
-        "who directed the second one",
-        "5 films",
-        "- Alien\n- Brazil (1985)\n- Dune",
-        ATTRIBUTE,
-        "who directed Brazil",
-    ),
-    ("tell me about that one", "5 films", "- Alien", ATTRIBUTE, "tell me about Alien"),
-    ("who directed the first one", "I loved a film", "It was great.", LOCAL, ""),
+# model rewrite, line, question
+_REWRITES = (
+    ("What is the capital of Korea?", "and Korea?", "What is the capital of Korea?"),
+    ("When was *1984* published?", "when was it", "When was 1984 published?"),
+    ("word " * 40, "and Korea?", "and Korea?"),
+    ("one\ntwo", "and Korea?", "and Korea?"),
+    ("", "and Korea?", "and Korea?"),
 )
 
 
-class GroundingTable(unittest.TestCase):
-    def test_rows(self):
-        for prompt, forced, grounding in _ROWS:
-            choice = decide(prompt, forced=forced)
-            self.assertEqual(choice.grounding, grounding, prompt)
-            self.assertEqual(choice.search, grounding != LOCAL, prompt)
-            self.assertEqual(choice.mode, "flash", prompt)
+def _sorted(label: str, question: str = ""):
+    return lambda line, before, answer: (label, question or line)
 
-    def test_follow_ups_resolve_before_grounding(self):
-        for prompt, before, answer, grounding, line in _FOLLOW:
-            choice = decide(
-                prompt, forced=True, prior=True, before=before, answer=answer
+
+class RouteWords(unittest.TestCase):
+    def test_a_word_is_a_label_and_unclear_is_world(self):
+        for reply, want in _WORDS:
+            self.assertEqual(label(reply), want, reply)
+
+    def test_a_rewrite_is_kept_only_when_it_is_one_short_question(self):
+        for reply, line, want in _REWRITES:
+            self.assertEqual(standalone(reply, line), want, reply)
+
+    def test_a_failed_call_is_a_search(self):
+        with mock.patch.object(route_module, "ask", side_effect=OSError("down")):
+            self.assertEqual(
+                route({}, "ollama", "m", "top 5", "", ""), (WORLD, "top 5")
             )
-            self.assertEqual(choice.grounding, grounding, prompt)
-            if line:
-                self.assertEqual(choice.plan.query, line, prompt)
-            else:
-                self.assertEqual(choice.plan.query, prompt, prompt)
 
-    def test_images_take_the_tool_path(self):
-        choice = decide("read this image text", forced=True)
-        self.assertTrue(choice.images)
-        self.assertEqual(choice.grounding, LOCAL)
+    def test_only_a_world_line_with_an_earlier_turn_is_rewritten(self):
+        replies = iter(["question", "what is the capital of Denmark"])
+        calls = []
+        with mock.patch.object(
+            route_module, "ask", lambda *args: calls.append(args[3]) or next(replies)
+        ):
+            got = route(
+                {}, "ollama", "m", "and Denmark?", "capital of Sweden", "Stockholm."
+            )
+        self.assertEqual(got, (WORLD, "what is the capital of Denmark"))
+        self.assertIn("capital of Sweden", calls[1][-1]["content"])
+        with mock.patch.object(route_module, "ask", return_value="question") as only:
+            route({}, "ollama", "m", "top 5 films", "", "")
+            route({}, "ollama", "m", "hi", "", "")
+        self.assertEqual(only.call_count, 2)
+        with mock.patch.object(route_module, "ask", return_value="smalltalk") as closed:
+            self.assertEqual(
+                route({}, "ollama", "m", "thanks", "hi", "Hi!"), (CHAT, "thanks")
+            )
+        self.assertEqual(closed.call_count, 1)
+
+
+class Decisions(unittest.TestCase):
+    def test_label_to_decision(self):
+        rows = (
+            (_sorted(LABEL_CHAT), False, CHAT, False),
+            (_sorted(TASK), False, ASK, False),
+            (_sorted(TASK), True, FOLLOW, False),
+            (_sorted(WORLD), False, ASK, True),
+        )
+        for sort, prior, intent, search in rows:
+            choice = decide("any line", forced=True, prior=prior, route=sort)
+            self.assertEqual((choice.intent, choice.search), (intent, search))
+
+    def test_a_world_turn_searches_the_standalone_question(self):
+        choice = decide(
+            "and Denmark?",
+            forced=True,
+            prior=True,
+            before="capital of Sweden",
+            answer="Stockholm.",
+            route=_sorted(WORLD, "capital of Denmark"),
+        )
+        self.assertEqual(choice.plan.query, "capital of Denmark")
+        self.assertEqual(choice.plan.kind, "capital")
+
+    def test_search_off_never_searches(self):
+        self.assertFalse(
+            decide("top 5 films", forced=False, route=_sorted(WORLD)).search
+        )
+
+    def test_arithmetic_and_attachments_are_closed_without_the_model(self):
+        def never(*args):
+            raise AssertionError("no model call")
+
+        self.assertFalse(decide("What is 2+2?", forced=True, route=never).search)
+        attached = decide(f"read this{ATTACH_MARK}text", forced=True, route=never)
+        self.assertEqual(
+            (attached.intent, attached.images, attached.search), (TOOL, True, False)
+        )
+
+    def test_no_route_means_the_search_control_decides(self):
+        self.assertTrue(decide("top 5 films", forced=True).search)
+        self.assertFalse(decide("top 5 films", forced=False).search)
 
 
 if __name__ == "__main__":

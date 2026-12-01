@@ -23,7 +23,9 @@ MIN_SCORE = 20000
 SETTLED_POPULATION = 100000
 FACT_PREDICT = 110
 NO_FACT = "I couldn't find reliable information on that. Try other wording?"
+NO_ANSWER = "NONE"
 NOTE_SNIPPET = 200
+MEMORY_NOTE = "(From memory, not confirmed by a search. Lower confidence.)"
 IDENTITY = (
     "I'm BerryMind, a private assistant running on a small cluster of "
     "Raspberry Pis. Ask me anything."
@@ -831,6 +833,8 @@ def ground_reply(reply: str, note, news: bool = True) -> str:
     text = _strip_meta(reply)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return text
+    if text.strip(" .").upper() == NO_ANSWER:
+        return NO_FACT
     notes = str(note.get("prompt_note") or note.get("context") or "")
     if len(items(text)) >= 2:
         titles = [str(row.get("title") or "") for row in note.get("sources") or []]
@@ -884,19 +888,24 @@ def news_token_cap(prompt: str, note, max_tokens) -> int:
     return min(cap, NEWS_PREDICT)
 
 
-def settle_search(prompt, note, max_tokens, grounded):
+def from_memory(draft: str) -> str:
+    """The model's own draft when the sources gave nothing: said so, with the
+    draft's own hedges kept. With no draft it is the plain miss."""
+    text = _strip_meta(draft)
+    return f"{text}\n\n{MEMORY_NOTE}" if text else NO_FACT
+
+
+def settle_search(prompt, note, max_tokens, grounded, draft=lambda: None):
     """Direct answer skips the model. A news note only shortens the decode.
 
-    A factual question the lookup could not ground says so, instead of a guess.
+    A search that found nothing answers from the draft, marked as memory.
     """
     if grounded:
         return grounded, max_tokens
     if isinstance(note, dict) and note.get("answer"):
         return str(note["answer"]), max_tokens
-    if (
-        isinstance(note, dict)
-        and note.get("status") != "ok"
-        and understand(prompt).kind == "topic"
-    ):
-        return NO_FACT, max_tokens
+    if isinstance(note, dict) and note.get("status") != "ok":
+        written = draft()
+        if written is not None:
+            return from_memory(written), max_tokens
     return None, news_token_cap(prompt, note, max_tokens)

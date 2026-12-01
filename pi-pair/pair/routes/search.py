@@ -11,8 +11,17 @@ from pair.model.chat_once import warm_in_flight
 from pair.model.knobs import search_note_limit
 from pair.model.modes import mode_table
 from pair.routes.base import safe_write
-from pair.search.answer import DIRECT_BUDGET_S, keep_direct_miss, needs_longer_lookup
+from pair.search.answer import (
+    DIRECT_BUDGET_S,
+    NO_FACT,
+    from_memory,
+    ground_reply,
+    keep_direct_miss,
+    needs_longer_lookup,
+)
 from pair.search.lookup import lookup_web
+from pair.search.plan import news_query
+from pair.turn.route import ask
 from pair.turn.shape import page_notes, search_result_text
 
 FLASH_SOURCE_CAP = 3
@@ -155,7 +164,53 @@ def _source_url(url: str) -> str:
     return text
 
 
+DRAFT_PREDICT = 80
+DRAFT_WAIT_S = 20.0
+DRAFT_TEMPERATURE = 0.3
+DRAFT_RULE = (
+    "Answer in one or two short sentences from what you know. If you are not sure, "
+    "say so. Do not guess a name, a number, or a date."
+)
+
+
 class SearchRoutes:
+    def _begin_draft(self, peer, kind: str, model: str, question: str) -> None:
+        """The model's own answer from memory, written while the search runs."""
+        box = self._draft = {"text": ""}
+        rows = [
+            {"role": "system", "content": DRAFT_RULE},
+            {"role": "user", "content": question},
+        ]
+
+        def write() -> None:
+            try:
+                box["text"] = ask(
+                    peer, kind, model, rows, DRAFT_PREDICT, DRAFT_TEMPERATURE
+                )
+            except Exception:
+                pass
+
+        box["thread"] = threading.Thread(target=write, name="draft", daemon=True)
+        box["thread"].start()
+
+    def _ground(self, reply: str, note, prompt: str) -> str:
+        """The reply the sources support. Nothing they support is the draft."""
+        grounded = ground_reply(reply, note, news_query(prompt))
+        draft = self._draft_text()
+        return (
+            from_memory(draft)
+            if grounded == NO_FACT and draft is not None
+            else grounded
+        )
+
+    def _draft_text(self) -> str | None:
+        """The draft, or None when this turn wrote none."""
+        box = getattr(self, "_draft", None)
+        if not box:
+            return None
+        box["thread"].join(DRAFT_WAIT_S)
+        return box["text"]
+
     def _timed_search(self, *args, job=None, **kwargs):
         started = time.perf_counter()
         try:

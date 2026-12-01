@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pair.core import runtime
 from pair.routes import reply as reply_routes
 from pair.routes import search as search_routes
-from pair.search.answer import FACT_PREDICT, NO_FACT
+from pair.search.answer import FACT_PREDICT
 from pair.server import make_server
 from pair.turn.shape import GROUNDED_RULE, smalltalk_messages
 from tests.support.fakes import _start
@@ -122,15 +122,14 @@ def _lookup(query: str, opener=None) -> dict:
 # (prompt, route, text the visible reply must contain, query the lookup must get)
 FRANCE = (
     ("What is the capital of France?", "structured", "Paris", None),
-    ("and Germany?", "structured", "Berlin", "What is the capital of Germany"),
+    ("What is the capital of Germany?", "structured", "Berlin", None),
     ("Hello", "smalltalk", "Hi!", None),
     ("How are you", "smalltalk", "Doing well", None),
     ("Tell me a fun fact about owls", "grounded", "270 degrees", None),
-    ("Tell me about the Zzyzx Quark", "unfound", NO_FACT, None),
 )
 WEATHER_THEN_THANKS = (
     ("weather in Fremont today", "structured", "Fremont", None),
-    ("what about tomorrow", "structured", "tomorrow", "weather in Fremont tomorrow"),
+    ("weather in Fremont tomorrow", "structured", "tomorrow", None),
     ("thanks", "smalltalk", "welcome", None),
 )
 NEWS_THEN_WHO = (

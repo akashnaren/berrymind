@@ -496,45 +496,6 @@ class Places(unittest.TestCase):
         ):
             self.assertEqual(understand(prompt).kind, kind, prompt)
 
-    def test_follow_ups_swap_the_slot_of_the_previous_question(self):
-        for prompt, before, rewritten in (
-            ("and Zorland?", "What is the capital of Vell?", "capital|Zorland"),
-            ("what about Brightport", "weather in Vell today", "weather|Brightport"),
-            ("what about tomorrow", "weather in Vell today", "weather|Vell|1"),
-            ("and Zorp?", "Quibcoin stock price", "quote|Zorp"),
-            ("and then some", "fun fact about owls", "web|"),
-            ("Zorland", "What is the capital of Vell?", "web|"),
-        ):
-            with self.subTest(prompt):
-                plan = understand(prompt, before)
-                got = f"{plan.kind}|{plan.entity}" + (
-                    f"|{plan.day}" if plan.day else ""
-                )
-                if rewritten.startswith("web|"):
-                    self.assertEqual(plan.query, prompt)
-                else:
-                    self.assertEqual(got, rewritten)
-
-    def test_a_reference_resolves_against_the_last_list_or_points_at_nothing(self):
-        said = "Here:\n1. **Alien** (1979) - a film\n2. Brazil - another\n3. Dune"
-        for line, answer, rewritten in (
-            ("who directed the first one", said, "who directed Alien"),
-            ("who directed the last one", said, "who directed Dune"),
-            ("who directed the fifth one", said, ""),
-            ("who directed that one", said, ""),
-            ("who directed that one", "- Alien", "who directed Alien"),
-            ("who directed the first one", "Nothing listed.", ""),
-            (
-                "who directed the first one",
-                "It names *Alien*, *Brazil*.",
-                "who directed Alien",
-            ),
-        ):
-            with self.subTest(line, answer=answer):
-                plan = understand(line, "", answer)
-                self.assertEqual(plan.query, rewritten or line)
-                self.assertEqual(plan.closed, not rewritten)
-
     def test_miss_text_names_no_source(self):
         def down(request, timeout=None):
             raise OSError("offline")

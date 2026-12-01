@@ -1,9 +1,9 @@
-"""Understand one chat line: what it asks about, and which source can answer it.
+"""Read one line for the named sources that can answer it fast.
 
-One pass classifies the line, resolves an elliptical follow-up against the
-previous user line of the same chat, and names the entity to look up. Every
-later stage (intent, search budget, cache key, retrieval, miss text) reads this
-plan instead of re-parsing the text. No network, no name tables.
+One pass finds the place, symbol, or subject and property a line names, so the
+weather, quote, and Wikidata lookups can run beside web search. It does not
+decide whether to search (`turn.route` does) and it resolves no follow-up. No
+network, no name tables.
 """
 
 from __future__ import annotations
@@ -78,26 +78,9 @@ _WH = re.compile(
     r"|tell\s+me|explain|describe|define|(?:give\s+me\s+)?(?:a\s+|some\s+)?(?:fun\s+|interesting\s+)?facts?)\b",
     re.I,
 )
-# Personal, creative, file, or arithmetic requests are not looked up.
-_TASK = re.compile(
-    r"\b(?:write|code|script|function|poem|story|translate|summari[sz]e|rewrite|"
-    r"chart|plot|graph|pdf|docx?|xlsx|csv|files?|calculate|draw|diagram|you|your|"
-    r"i|i'm|my|we|our|this|that|it|these|those)\b|\d\s*[-+*/x×^%]\s*\d",
-    re.I,
-)
-_REF = re.compile(
-    r"(?i)\b(?:the\s+)?(first|second|third|fourth|fifth|last)\s+one\b|\b(?:that|this)\s+one\b"
-)
-_ORDINAL = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
 _BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+(.+)$")
-_EMPHASIS = re.compile(r"\*{1,3}([^*\n]{2,60})\*{1,3}")
 _SERIES = re.compile(r"\s*(?:,|;|\band\b)\s*")
 _ITEM_TAIL = re.compile(r"\s+[\u2013\u2014-]\s+|\s*[(:]")
-_LEAD = re.compile(r"(?i)^(?:and|also|what about|how about|same for)\s+(.+?)[?!. ]*$")
-_TIME = re.compile(
-    r"(?i)\b(?:today|tonight|tomorrow|yesterday|this week(?:end)?|next week)\b"
-)
-_TAIL = re.compile(r"(?i)\b(?:of|in|for)\s+(?:the\s+)?([^?]+?)\s*[?!.]*$")
 # Words that frame a question without naming what it is about, then the extra
 # words each kind of question adds.
 _FRAME = frozenset(
@@ -117,13 +100,6 @@ class Plan:
     query: str  # the line after follow-up resolution
     day: int = 0  # 0 today, 1 tomorrow (weather)
     attr: str = ""  # fact: the property asked (height, founded); topic: "explain"
-
-    @property
-    def closed(self) -> bool:
-        """A personal, creative, file, or arithmetic task, or a line that points
-        at something said earlier that is not there. The world has no say."""
-        line = _clean(self.query)
-        return any(p.search(line) for p in (_TASK, _LEAD, _REF))
 
     @property
     def numeric(self) -> bool:
@@ -164,46 +140,14 @@ def _capital(text: str) -> str:
     return rest(text, "capital city") if "capital" in text.lower().split() else ""
 
 
-def _slot(text: str) -> str:
-    """The word or phrase a question is about, for a follow-up to swap."""
-    plan = _classify(text, "")
-    if (
-        plan.kind in ("weather", "quote", "capital")
-        and plan.entity.lower() in text.lower()
-    ):
-        return plan.entity
-    tail = _TAIL.search(text.strip(" ?!."))
-    return tail[1] if tail else ""
-
-
-def follow_up(text: str, prior: str) -> str:
-    """'and Germany?' after a capital question: the earlier question with its
-    slot swapped. Empty when this is not an elliptical follow-up."""
-    match = _LEAD.match(" ".join((text or "").split()))
-    before = " ".join((prior or "").split()).strip(" ?!.")
-    if not match or not before or len(match[1].split()) > 4:
-        return ""
-    new = match[1]
-    if _TIME.fullmatch(new):
-        if _TIME.search(before):
-            return _TIME.sub(new, before, count=1)
-        return f"{before} {new}" if _classify(before, "").kind == "weather" else ""
-    slot = _slot(before)
-    if not slot:
-        return ""
-    return re.sub(re.escape(slot), lambda _m: new, before, count=1, flags=re.I)
-
-
-def items(answer: str, loose: bool = False) -> list[str]:
+def items(answer: str) -> list[str]:
     """The things a reply listed, in order: bullet lines, else a comma list
-    after a colon, else (loose) emphasized names."""
+    after a colon."""
     text = answer or ""
     rows = [m[1] for line in text.splitlines() if (m := _BULLET.match(line))]
     if not rows and ":" in text:
         rows = _SERIES.split(text.split(":", 1)[1].split("\n", 1)[0])
         rows = rows if len(rows) > 1 else []
-    if not rows and loose:
-        rows = _EMPHASIS.findall(text)
     found = []
     for row in rows:
         name = _ITEM_TAIL.split(row.replace("*", "").replace("_", ""), 1)[0]
@@ -211,25 +155,6 @@ def items(answer: str, loose: bool = False) -> list[str]:
         if name and name not in found:
             found.append(name)
     return found
-
-
-def refer(text: str, answer: str) -> str:
-    """'who directed the first one' after a list: the line with the item named.
-    Empty when the line points at nothing the last answer listed."""
-    listed = items(answer, loose=True)
-    match = _REF.search(text or "")
-    if not match or not listed:
-        return ""
-    if match[1]:
-        spot = _ORDINAL[match[1].lower()]
-        if spot >= len(listed):
-            return ""
-        pick = listed[spot]
-    elif len(listed) == 1:
-        pick = listed[0]
-    else:
-        return ""
-    return _REF.sub(lambda _m: pick, text, count=1)
 
 
 def attribute(line: str) -> tuple[str, str] | None:
@@ -274,19 +199,17 @@ def _classify(text: str, query: str) -> Plan:
     if _WEATHER.search(query) and not _CASUAL.search(query):
         place = rest(re.sub(r"[?!.]+", " ", query), "weather forecast") or "Fremont"
         return Plan("weather", place, query, 1 if "tomorrow" in query.lower() else 0)
-    asks_price = _QUOTE.search(query) or (
-        _HOWMUCH.match(query) and not _TASK.search(query)
-    )
+    asks_price = _QUOTE.search(query) or _HOWMUCH.match(query)
     if asks_price and rest(query, _QUOTE_FRAME):
         return Plan("quote", rest(query, _QUOTE_FRAME), query)
     if line and len(line) <= 80 and not news_query(line):
         if _capital(line) and len(line.split()) <= 8:
             return Plan("capital", _capital(line), query)
-        found = None if _TASK.search(line) else attribute(line)
+        found = attribute(line)
         if found:
             return Plan("fact", found[0], query, attr=found[1])
     topic = rest(line, _TOPIC_FRAME)
-    blocked = _TASK.search(line) or _WEATHER.search(line) or _QUOTE.search(line)
+    blocked = _WEATHER.search(line) or _QUOTE.search(line)
     if (
         _WH.match(line)
         and len(line.split()) <= 14
@@ -300,8 +223,7 @@ def _classify(text: str, query: str) -> Plan:
     return Plan("news" if news_query(line) else "web", "", query)
 
 
-def understand(text: str, prior: str = "", answer: str = "") -> Plan:
-    """Classify a line. `prior` is the previous user line of the same chat and
-    `answer` the reply to it, for 'the first one'."""
+def understand(text: str) -> Plan:
+    """Classify a line: which named source can answer it, and for what."""
     text = " ".join((text or "").split())
-    return _classify(text, follow_up(text, prior) or refer(text, answer) or text)
+    return _classify(text, text)

@@ -33,6 +33,7 @@ from pair.search.answer import (
 from pair.turn.abilities import tail_hints
 from pair.turn.intent import CHAT, decide
 from pair.turn.moderate import moderate
+from pair.turn.route import route
 from pair.turn.search_ask import web_search_request
 from pair.turn.shape import (
     GROUNDED_RULE,
@@ -191,16 +192,17 @@ class ChatRoutes:
         self._decide_source = ""
         self._decide_label = ""
         self._search_query = ""
+        self._draft = None
         self._usage = {}
         self._ttft_ms = 0
         self._queue_t0 = None
         self._smalltalk = False
 
-    def _arm_search(self, decision, force: bool, mesh: bool) -> bool:
+    def _arm_search(self, decision, mesh: bool) -> bool:
         """Search a fresh fact or an explicit ask. Chat stays local."""
         if not mesh or not decision.search:
             return False
-        self._decide_source = "user" if force else "keyword"
+        self._decide_source = "user"
         self._decide_label = "search"
         self._search_query = decision.plan.query
         return True
@@ -495,16 +497,21 @@ class ChatRoutes:
             for message in messages
             if isinstance(message, dict) and message.get("role") == "assistant"
         ]
+        who = identity_line(prompt)
         decision = decide(
             prompt,
             forced=force_search,
             prior=prior_turn,
             before=asked[-2] if prior_turn else "",
             answer=said[-1] if said else "",
+            route=None
+            if who
+            else lambda line, before, answer: route(
+                peer, kind, model, line, before, answer
+            ),
         )
-        do_search = self._arm_search(decision, force_search, mesh)
+        do_search = self._arm_search(decision, mesh)
         temperature = _cap_temperature(temperature, do_search)
-        who = identity_line(prompt)
         if who or decision.plan.local:
             grounded = who or decision.plan.entity
             do_search = False
@@ -514,6 +521,8 @@ class ChatRoutes:
             temperature = min(temperature, SMALLTALK_TEMPERATURE)
             max_tokens = min(int(max_tokens or SMALLTALK_PREDICT), SMALLTALK_PREDICT)
         use_model = grounded is None
+        if do_search and decision.plan.kind not in ("weather", "quote"):
+            self._begin_draft(peer, kind, model, self._search_query or prompt)
         slot = {"held": False, "waiting": False}
         if use_model:
             self._queue_t0 = time.perf_counter()
@@ -580,7 +589,7 @@ class ChatRoutes:
                         job=None,
                     )
                     grounded, max_tokens = settle_search(
-                        prompt, search_note, max_tokens, grounded
+                        prompt, search_note, max_tokens, grounded, self._draft_text
                     )
                 source_rows = list(outbound)
                 outbound = self._shape(

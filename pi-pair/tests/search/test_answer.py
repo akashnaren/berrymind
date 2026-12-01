@@ -14,11 +14,13 @@ from pair.search.answer import (
     FORECAST_MISS,
     IDENTITY,
     LOOKUP_MISS,
+    MEMORY_NOTE,
     NO_FACT,
     STRUCTURED_BUDGET,
     capital_qid,
     direct_miss,
     extract_fact,
+    from_memory,
     ground_reply,
     identity_line,
     keep_direct_miss,
@@ -31,6 +33,7 @@ from pair.search.answer import (
     render_capital,
     render_quote,
     render_weather,
+    settle_search,
 )
 from pair.search.lookup import lookup_web
 from pair.search.plan import understand
@@ -700,4 +703,23 @@ class NotedItems(unittest.TestCase):
             ground_reply("- Claude Monet\n- Edgar Degas", note, news=False).startswith(
                 "- Claude Monet\n- Edgar Degas"
             )
+        )
+
+
+class FromMemory(unittest.TestCase):
+    def test_a_search_with_no_notes_answers_from_the_draft_and_says_so(self):
+        failed = {"status": "failed", "sources": [], "context": ""}
+        got, _ = settle_search("q", failed, 100, None, lambda: "Probably Lima.")
+        self.assertEqual(got, "Probably Lima.\n\n" + MEMORY_NOTE)
+        self.assertEqual(from_memory(""), NO_FACT)
+
+    def test_a_turn_with_no_draft_is_left_to_the_model(self):
+        failed = {"status": "failed", "sources": [], "context": ""}
+        self.assertIsNone(settle_search("q", failed, 100, None)[0])
+
+    def test_notes_beat_the_draft(self):
+        note = {"status": "ok", "sources": [], "context": "Lima is the capital."}
+        self.assertIsNone(settle_search("q", note, 100, None, lambda: "Cusco")[0])
+        self.assertEqual(
+            ground_reply("NONE.", {**note, "prompt_note": "x"}, False), NO_FACT
         )
