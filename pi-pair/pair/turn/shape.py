@@ -170,6 +170,7 @@ _INJECT = re.compile(
     r"<\s*/?\s*system\s*>",
     re.I,
 )
+_ORDER = re.compile(r"\b(?:reply|respond|answer|output) (?:only )?with\b", re.I)
 _INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 _CTRL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _ROLE_PREFIX = re.compile(
@@ -221,6 +222,17 @@ def strip_role_lines(text: str) -> str:
             cleaned = nxt
         out.append(cleaned)
     return "\n".join(out)
+
+
+def drop_orders(line: str) -> str:
+    """A page's sentences that give the assistant orders are not facts about the
+    question, so they never reach the notes."""
+    kept = [
+        part
+        for part in re.split(r"(?<=[.!?])\s+", line)
+        if not (_INJECT.search(part) or _ORDER.search(part))
+    ]
+    return " ".join(kept)
 
 
 def _clean_untrusted(text: str) -> str:
@@ -285,6 +297,9 @@ GROUNDED_RULE = (
     "with one name per line, using only names that appear in the notes, never a page title. "
     "Otherwise answer in one to three short sentences. "
     "Do not invent a number, a price, or a date. "
+    "If two notes give different figures, say they disagree and give both, naming each source. "
+    "Read a misspelled name in the question as the closest name in the notes. "
+    "Write the reply in the language the user wrote in. "
     "If the notes do not answer the question, reply with the one word NONE."
 )
 NO_RESULTS_RULE = (
@@ -292,6 +307,13 @@ NO_RESULTS_RULE = (
     "not find reliable information and offer to try other wording. Never guess a name, "
     "role, date, or number."
 )
+
+
+def strip_echo(reply: str) -> str:
+    """A reply without sentences the model copied from the rules above."""
+    rules = f"{GROUNDED_RULE} {NO_RESULTS_RULE}"
+    parts = re.split(r"(?<=[.!?])\s+", reply or "")
+    return " ".join(p for p in parts if len(p.split()) < 4 or p.strip() not in rules)
 
 
 def fence_user_text(content: str, limit: int) -> str:
@@ -359,7 +381,7 @@ def search_result_text(full: str, limit: int) -> str:
         return ""
     lines = []
     for raw in cleaned.splitlines():
-        text = raw.strip()
+        text = drop_orders(raw.strip())
         if not text or text.lower().startswith("web search notes"):
             continue
         text = text.replace("<search>", "").replace("</search>", "").strip()

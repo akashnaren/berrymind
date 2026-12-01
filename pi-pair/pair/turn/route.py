@@ -4,9 +4,9 @@ The model labels the line with one word, from a few examples of each kind. A
 greeting or a question about the assistant is small talk. Arithmetic, or work
 on text the user supplied, is an edit. Anything else asks about the world and is
 searched, which is also the answer when a call fails or the word is not one of
-the two closed ones. After an earlier turn a second call writes the line as a
-standalone question, so "and Korea?" or "how tall is it" search for what they
-mean.
+the two closed ones. After an earlier turn the first call writes the line as a
+standalone question, so "and Korea?" or "how tall is it" are labelled and searched
+for what they mean.
 """
 
 from __future__ import annotations
@@ -86,6 +86,16 @@ _STANDALONE_SHOTS = (
         "what is Gordon Ramsay known for",
     ),
     (
+        "Earlier user message: list 3 fruits\nEarlier reply: - apple\n- pear\n- plum\n"
+        "Last user message: make that 5",
+        "list 5 fruits",
+    ),
+    (
+        "Earlier user message: cups in a quart\nEarlier reply: 4.\nLast user "
+        "message: and a gallon?",
+        "how many cups in a gallon",
+    ),
+    (
         "Earlier user message: hello\nEarlier reply: Hi!\nLast user message: how many "
         "legs does a spider have",
         "how many legs does a spider have",
@@ -130,15 +140,16 @@ def route(peer, kind: str, model: str, line: str, before: str, answer: str):
     """(label, question) for one line, from the turn's own model. A failed call
     searches the line as written."""
     try:
-        rows = _shots(_LABEL_RULE, _LABEL_SHOTS, line)
+        asked = line
+        if before:
+            turn = (
+                f"Earlier user message: {before}\nEarlier reply: {answer[:CONTEXT_CHARS]}\n"
+                f"Last user message: {line}"
+            )
+            rows = _shots(_STANDALONE_RULE, _STANDALONE_SHOTS, turn)
+            asked = standalone(ask(peer, kind, model, rows, QUESTION_PREDICT), line)
+        rows = _shots(_LABEL_RULE, _LABEL_SHOTS, asked)
         said = label(ask(peer, kind, model, rows, LABEL_PREDICT))
-        if said != WORLD or not before:
-            return said, line
-        turn = (
-            f"Earlier user message: {before}\nEarlier reply: {answer[:CONTEXT_CHARS]}\n"
-            f"Last user message: {line}"
-        )
-        rows = _shots(_STANDALONE_RULE, _STANDALONE_SHOTS, turn)
-        return WORLD, standalone(ask(peer, kind, model, rows, QUESTION_PREDICT), line)
+        return said, asked if said == WORLD else line
     except Exception:
         return WORLD, line

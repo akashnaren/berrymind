@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from pair.search.lookup import (
     QUERY_CAP,
@@ -26,6 +27,27 @@ from pair.search.lookup import (
     web_results,
 )
 from pair.search.providers import Run, budget, pinned, select
+from pair.turn.clauses import split
+
+
+def _combine(parts: list[str], found: list[dict]) -> dict:
+    """One payload for several asks: every clause's notes under its own heading,
+    a direct answer only when every clause had one."""
+    done = [(p, f) for p, f in zip(parts, found) if f.get("status") == "ok"]
+    if not done:
+        return _failed()
+    lines, sources, answers = [], [], []
+    for part, item in zip(parts, found):
+        if item.get("status") != "ok":
+            lines.append(f'Nothing was found for "{part}".')
+            continue
+        lines.append(f'For "{part}":\n{item.get("answer") or item["context"]}')
+        sources += [s for s in item.get("sources", []) if s not in sources]
+        answers.append(item.get("answer", ""))
+    payload = {"status": "ok", "sources": sources, "context": "\n".join(lines)}
+    if len(done) == len(parts) and all(answers):
+        payload["answer"] = "\n".join(answers)
+    return payload
 
 
 def _lead(found: dict) -> dict:
@@ -53,6 +75,15 @@ def lookup_web(
     text = " ".join((query or "").split())[:QUERY_CAP]
     if not text:
         return _failed()
+    parts = split(text)
+    if len(parts) > 1:
+        with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+            found = list(
+                pool.map(
+                    lambda p: lookup_web(p, opener, limit=limit, sources=sources), parts
+                )
+            )
+        return _combine(parts, found)
     count = _result_limit(limit)
     tag = ",".join(p.name for p in pinned(sources))
     # Callers that pass an opener (tests, one-off fetches) always hit the network.

@@ -51,7 +51,7 @@ class RouteWords(unittest.TestCase):
             )
 
     def test_only_a_world_line_with_an_earlier_turn_is_rewritten(self):
-        replies = iter(["question", "what is the capital of Denmark"])
+        replies = iter(["what is the capital of Denmark", "question"])
         calls = []
         with mock.patch.object(
             route_module, "ask", lambda *args: calls.append(args[3]) or next(replies)
@@ -60,7 +60,7 @@ class RouteWords(unittest.TestCase):
                 {}, "ollama", "m", "and Denmark?", "capital of Sweden", "Stockholm."
             )
         self.assertEqual(got, (WORLD, "what is the capital of Denmark"))
-        self.assertIn("capital of Sweden", calls[1][-1]["content"])
+        self.assertIn("capital of Sweden", calls[0][-1]["content"])
         with mock.patch.object(route_module, "ask", return_value="question") as only:
             route({}, "ollama", "m", "top 5 films", "", "")
             route({}, "ollama", "m", "hi", "", "")
@@ -69,7 +69,7 @@ class RouteWords(unittest.TestCase):
             self.assertEqual(
                 route({}, "ollama", "m", "thanks", "hi", "Hi!"), (CHAT, "thanks")
             )
-        self.assertEqual(closed.call_count, 1)
+        self.assertEqual(closed.call_count, 2)
 
 
 class Decisions(unittest.TestCase):

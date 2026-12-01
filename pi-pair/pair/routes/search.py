@@ -11,11 +11,17 @@ from pair.model.chat_once import warm_in_flight
 from pair.model.knobs import search_note_limit
 from pair.model.modes import mode_table
 from pair.routes.base import safe_write
-from pair.search.answer import DIRECT_BUDGET_S, NO_FACT, from_memory, ground_reply
+from pair.search.answer import (
+    DIRECT_BUDGET_S,
+    NO_FACT,
+    conflict,
+    from_memory,
+    ground_reply,
+)
 from pair.search.providers import budget, keep_miss
 from pair.search.retrieve import lookup_web
 from pair.turn.route import ask
-from pair.turn.shape import page_notes, search_result_text
+from pair.turn.shape import page_notes, search_result_text, strip_echo
 
 FLASH_SOURCE_CAP = 3
 PRO_SOURCE_CAP = 8
@@ -193,7 +199,11 @@ class SearchRoutes:
 
     def _ground(self, reply: str, note) -> str:
         """The reply the sources support. Nothing they support is the draft."""
-        grounded = ground_reply(reply, note)
+        grounded = ground_reply(strip_echo(reply), note)
+        if grounded != NO_FACT and (
+            split := conflict(getattr(self, "_search_query", ""), note)
+        ):
+            return split
         draft = self._draft_text()
         return (
             from_memory(draft)

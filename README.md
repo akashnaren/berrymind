@@ -42,6 +42,14 @@ General web search uses DuckDuckGo's lite HTML endpoint (unofficial, no publishe
 
 When an answer lists real things, the page asks `/v1/images` after the turn is shown and renders each item as a row under the text: a fixed 56 px thumbnail, name, one-line note, and source link. The worker looks each name up through every provider that has a `lookup` (today `wikipedia`), and falls back to the `og:image` of the page the search cited. Lookups run in parallel under a 3.5 s budget, a miss leaves the row without a picture, and fewer than two pictures means no rows. Thumbnails are the sources' own URLs, loaded by the browser; the Pis proxy nothing. Details are in `pi-pair/docs/IMAGES.md`.
 
+## Charts, several asks, and failures
+
+A chart request with its own numbers (`chart snacks: chips 3, pretzels 5`, `40% a, 35% b as a pie chart`) is parsed locally from free text into the plot fence; no phrasing is special-cased. A chart request without numbers (`population of the 5 largest US cities as a bar chart`) searches for the subject, reads the best matching table out of the cited pages (`pair/search/tables.py`), and draws it with the source named. If the pages give fewer rows than asked, you get the table plus a note; if they give none, a note and no invented numbers.
+
+A line with several separate asks (`pair/turn/clauses.py`) is answered one ask at a time and merged; an ask that refers back with a pronoun stays with the clause before it. Page text that gives the assistant orders is dropped before the model sees it, and two sites that state different figures are reported as a disagreement. A failed search gives a memory answer marked as lower confidence, a failed provider falls back to web search, an image that fails leaves the row without it, and a slow lookup returns what it has.
+
+`scripts/qa/hardening_eval.py` runs the adversarial set (`hardening_cases.py`, plus the held-out `hardening_held.py`) against a live server with faults injected by `scripts/qa/faults.py`.
+
 ## Try it
 
 Chat: [rpi-pi4.taild6c87d.ts.net](https://rpi-pi4.taild6c87d.ts.net/)

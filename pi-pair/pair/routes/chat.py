@@ -31,6 +31,7 @@ from pair.search.answer import (
     settle_search,
 )
 from pair.search.providers import answers_alone
+from pair.search.tables import chart_reply
 from pair.turn.abilities import tail_hints
 from pair.turn.intent import CHAT, decide
 from pair.turn.moderate import moderate
@@ -517,6 +518,9 @@ class ChatRoutes:
         temperature = _cap_temperature(temperature, do_search)
         if who or decision.local:
             grounded = who or decision.local
+            do_search = False
+        elif decision.chart and do_search:
+            grounded = chart_reply(prompt, decision.chart)
             do_search = False
         elif decision.intent == CHAT and not do_search:
             # Small talk: a direct short reply. No search, facts, or history.

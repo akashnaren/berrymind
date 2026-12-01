@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from pair.turn import calc, chart
+from pair.turn.clauses import split
 from pair.turn.route import CHAT as ROUTE_CHAT
 from pair.turn.route import WORLD
 from pair.turn.shape import ATTACH_MARK, user_question
@@ -30,6 +31,7 @@ class Decision:
     images: bool
     local: str = ""
     query: str = ""
+    chart: str = ""  # a chart request whose numbers have to be looked up
     mode: str = "flash"
 
 
@@ -49,11 +51,13 @@ def decide(
     """
     raw = prompt or ""
     line = user_question(raw)
-    local = calc.answer(line) or chart.reply(line)
+    local = (calc.answer(line) if len(split(line)) == 1 else "") or chart.reply(line)
     if ATTACH_MARK in raw:
         return Decision(TOOL, False, True, query=line)
     if local:
         return Decision(ASK, False, False, local, line)
+    if forced and (what := chart.subject(line)):
+        return Decision(ASK, True, False, query=what, chart=what)
     if route is None:
         return Decision(ASK, forced, False, query=line)
     label, question = route(line, before, answer)

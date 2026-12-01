@@ -373,7 +373,9 @@ def dedupe(items, limit: int) -> list[dict]:
     for item in items or []:
         if not isinstance(item, dict):
             continue
-        key = norm_title(str(item.get("title") or "")) or str(item.get("url") or "")
+        url = str(item.get("url") or "")
+        head = norm_title(str(item.get("title") or "")) or url
+        key = f"{urlparse(url).netloc}|{head}" if head else ""
         if not key or key in seen:
             continue
         seen.add(key)
@@ -520,6 +522,42 @@ def _source_names(sources) -> list[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+_CONTEXT_LINE = re.compile(r"^- .*? \((https?://[^)\s]+)\): (.+)$", re.M)
+_FIGURE = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def conflict(query: str, note) -> str:
+    """When two sites each state a different figure in the sentence closest to the
+    question, say so with both sentences. "" when they agree or none is close."""
+    asked = {w.casefold() for w in re.findall(r"\w{4,}", query or "")}
+    context = str(note.get("context") or "") if isinstance(note, dict) else ""
+    if not asked or context.startswith('For "'):
+        return ""
+    given = {f.replace(",", "") for f in _FIGURE.findall(query or "")}
+    best: dict[str, tuple[int, str, set[str]]] = {}
+    for url, body in _CONTEXT_LINE.findall(context):
+        host = urlparse(url).netloc.removeprefix("www.")
+        for sentence in re.split(r"(?<=[.!?])\s+|\s\|\s", body):
+            figures = {f.replace(",", "") for f in _FIGURE.findall(sentence)} - given
+            if len(sentence) > 200:
+                continue
+            score = len(asked & {w.casefold() for w in re.findall(r"\w{4,}", sentence)})
+            if (
+                figures
+                and score >= min(len(asked), max(2, len(asked) // 2))
+                and score > best.get(host, (0,))[0]
+            ):
+                best[host] = (score, sentence.strip(), figures)
+    rows = sorted(best.items(), key=lambda kv: -kv[1][0])[:2]
+    if len(rows) < 2 or any(
+        abs(float(a) - float(b)) <= 1e-4 * max(float(a), float(b))
+        for a in rows[0][1][2]
+        for b in rows[1][1][2]
+    ):
+        return ""
+    return "The sources disagree. " + " ".join(f"{h}: {v[1]}" for h, v in rows)
 
 
 def cite_sources(reply: str, note) -> str:

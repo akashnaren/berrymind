@@ -57,6 +57,7 @@ from pair.search.lookup import (
 
 MIN_CONFIDENCE = 0.5
 LIVE_BUDGET = 7.0
+MAX_TRIES = 5
 HEDGE_S = 1.5
 TOPIC_CAP = 520
 WEATHER_TTL = 600.0
@@ -137,6 +138,18 @@ def _entity(text: str) -> str:
     return "" if all(w[:1].isdigit() for w in best) else " ".join(best)
 
 
+def _windows(query: str) -> list[str]:
+    """Names to try for what a line asks about: the phrase after "in", "for" or
+    "at" (else the line without its frame words), then that phrase with filler cut
+    from its ends, so "tokyo rn" or "bitcoin rn pls" still finds the one name."""
+    after = re.search(r"\b(?:in|for|at)\s+([^?!.]+)$", query, re.I)
+    words = _rest(after[1] if after else query).split()
+    found = [" ".join(words)]
+    for cut in range(1, len(words)):
+        found += [" ".join(words[:-cut]), " ".join(words[cut:])]
+    return [n for n in dict.fromkeys(found) if n][:MAX_TRIES]
+
+
 def _fetch_retry(url: str, opener, deadline: float) -> tuple[bytes, str]:
     """A cold handshake can hang for seconds. Start a second try if the first
     has not answered in HEDGE_S (or failed), and take whichever answers first."""
@@ -181,8 +194,11 @@ def _weather(query: str, opener, deadline: float) -> dict | None:
     """Open-Meteo forecast for the place the line names."""
     place = _rest(re.sub(r"[?!.]+", " ", query)) or "Fremont"
     day = 1 if "tomorrow" in query.lower() else 0
-    rows = _geocode(place, opener, deadline)
-    picked = pick_place(rows, place)
+    picked = None
+    for name in _windows(query) or [place]:
+        picked = pick_place(_geocode(name, opener, deadline), name)
+        if picked:
+            break
     if not picked:
         return None
     params = {
@@ -280,8 +296,11 @@ def _quote(symbol: str, opener, deadline: float) -> dict | None:
 
 def _priced(query: str, opener, deadline: float) -> dict | None:
     """A quote for the name the line asks about. None when Yahoo knows no such name."""
-    name = _rest(query)
-    symbol = _symbol(name, opener, deadline) if name else ""
+    symbol = ""
+    for name in _windows(query):
+        symbol = _symbol(name, opener, deadline)
+        if symbol:
+            break
     return _quote(symbol, opener, deadline) if symbol else None
 
 
@@ -413,18 +432,21 @@ def _exchange(query: str, opener, deadline: float) -> dict | None:
 
 def _clock(query: str, opener, deadline: float) -> dict | None:
     """The local time in the place after "in", from the geocoder's timezone."""
-    place = _rest(re.split(r"\bin\b", query, maxsplit=1, flags=re.I)[-1]) or ""
-    rows = [r for r in _geocode(place, opener, deadline) if r.get("timezone")]
-    picked = pick_place(rows, place) if rows else None
+    picked = None
+    for name in _windows(query):
+        rows = [r for r in _geocode(name, opener, deadline) if r.get("timezone")]
+        picked = pick_place(rows, name) if rows else None
+        if picked:
+            break
     if not picked:
         return None
     now = datetime.now(ZoneInfo(picked["timezone"]))
     text = (
-        f"It is {now:%-I:%M %p} on {now:%A, %b %-d} in {picked.get('name', place)}"
+        f"It is {now:%-I:%M %p} on {now:%A, %b %-d} in {picked['name']}"
         f" ({picked['timezone']})."
     )
     source = {
-        "title": picked.get("name", place),
+        "title": picked["name"],
         "url": "https://open-meteo.com/",
         "source": "Open-Meteo",
     }
