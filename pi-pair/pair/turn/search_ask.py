@@ -20,3 +20,12 @@ def web_search_request(data: dict) -> bool:
     if isinstance(value, bool):
         return value
     raise ValueError("web_search must be true or false.")
+
+
+def preferred_sources(data: dict) -> tuple[str, ...]:
+    """Source names the request prefers. Anything but a list of strings is
+    ignored, and so is a name no provider has."""
+    value = data.pop("sources", None)
+    if not isinstance(value, list):
+        return ()
+    return tuple(name.strip().lower() for name in value if isinstance(name, str))

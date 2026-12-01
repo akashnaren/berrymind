@@ -6,13 +6,11 @@ This module only turns a response body into titles, links, and snippets.
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
 _VOID = {
@@ -384,78 +382,6 @@ def parse_news_rss(
             day = _day(_node_text(fields.get("pubDate")))
             if day:
                 row["date"] = day
-            rows.append(row)
-        if len(rows) >= limit:
-            break
-    return rows
-
-
-def parse_wiki_search(
-    page: str,
-    limit: int,
-    unwrap,
-    title_cap: int,
-    snippet_cap: int,
-) -> list[dict]:
-    try:
-        data = json.loads(page or "{}")
-    except json.JSONDecodeError:
-        return []
-    pages = data.get("pages") if isinstance(data, dict) else None
-    if not isinstance(pages, list):
-        return []
-    rows = []
-    for item in pages:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or "")
-        key = str(item.get("key") or title).strip().replace(" ", "_")
-        if not key:
-            continue
-        excerpt = plain_text(
-            unescape(str(item.get("excerpt") or item.get("description") or "")),
-            snippet_cap,
-        )
-        url = "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
-        row = _keep(title, url, excerpt, unwrap, title_cap, snippet_cap)
-        if row:
-            rows.append(row)
-        if len(rows) >= limit:
-            break
-    return rows
-
-
-def parse_hn_search(
-    page: str,
-    limit: int,
-    unwrap,
-    title_cap: int,
-    snippet_cap: int,
-) -> list[dict]:
-    try:
-        data = json.loads(page or "{}")
-    except json.JSONDecodeError:
-        return []
-    hits = data.get("hits") if isinstance(data, dict) else None
-    if not isinstance(hits, list):
-        return []
-    rows = []
-    for item in hits:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or item.get("story_title") or "")
-        url = str(item.get("url") or "")
-        if not url:
-            ident = str(item.get("objectID") or "").strip()
-            if ident:
-                url = "https://news.ycombinator.com/item?id=" + quote(ident, safe="")
-        snippet = _with_date(
-            str(item.get("created_at") or ""),
-            str(item.get("story_text") or ""),
-            snippet_cap,
-        )
-        row = _keep(title, url, snippet, unwrap, title_cap, snippet_cap)
-        if row:
             rows.append(row)
         if len(rows) >= limit:
             break

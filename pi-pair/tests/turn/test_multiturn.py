@@ -20,7 +20,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pair.core import runtime
 from pair.routes import reply as reply_routes
 from pair.routes import search as search_routes
-from pair.search.answer import FACT_PREDICT
 from pair.server import make_server
 from pair.turn.shape import GROUNDED_RULE, smalltalk_messages
 from tests.support.fakes import _start
@@ -248,7 +247,6 @@ class MultiTurn(unittest.TestCase):
                 self.assertEqual(len(call["rows"]), 2, label)
                 self.assertIn("270 degrees", call["injected"], label)
                 self.assertIn(GROUNDED_RULE.lower(), call["injected"], label)
-                self.assertLessEqual(call["predict"], FACT_PREDICT, label)
                 self.assertNotIn("paris", call["injected"], label)
 
     def test_sequences_take_the_right_route_and_do_not_bleed(self):

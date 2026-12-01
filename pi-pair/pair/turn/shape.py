@@ -18,7 +18,6 @@ from pair.core.errors import friendly_error
 from pair.model.knobs import attachment_limit, inference_knobs, search_note_limit
 from pair.model.modes import PRO
 from pair.search.answer import explains
-from pair.search.plan import news_query
 from pair.turn.calc import notes_for
 
 ATTACH_MARK = "\n\n---\n"
@@ -130,7 +129,7 @@ def concise_explanation(prompt: str, effort: str = "") -> bool:
     if (effort or "").strip().lower() not in {"low", "medium"}:
         return False
     question = " ".join((user_question(prompt) or "").split()).strip("?!.,;:\"'")
-    if not question or _EXPLAIN_LONG.search(question) or news_query(question):
+    if not question or _EXPLAIN_LONG.search(question):
         return False
     if _LIST.search(question) or notes_for(question):
         return False

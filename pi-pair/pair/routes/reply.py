@@ -269,7 +269,7 @@ class ReplyRoutes:
             context=getattr(self, "_local_context", ""),
             have_tools=_searched(search_note),
         )
-        content = self._ground(content, search_note, prompt)
+        content = self._ground(content, search_note)
         cut = (getattr(self, "_usage", {}) or {}).get("done_reason") == "length"
         content = tidy_reply(mend_cut_tail(content, cut), prompt, self._smalltalk)
         if not str(content).strip():
@@ -449,7 +449,7 @@ class ReplyRoutes:
             safe_write(self, b"data: [DONE]\n\n", flush=True)
             return
         grounded, max_tokens = settle_search(
-            prompt, search_note, max_tokens, ready_answer, self._draft_text
+            search_note, max_tokens, ready_answer, self._draft_text
         )
         answer_extra = dict(think_extra or {})
         if search_note:
@@ -764,7 +764,7 @@ class ReplyRoutes:
                     have_tools=_searched(search_note),
                 )
                 shown = tidy_reply(
-                    self._ground(shown, search_note, prompt),
+                    self._ground(shown, search_note),
                     prompt,
                     self._smalltalk,
                 )

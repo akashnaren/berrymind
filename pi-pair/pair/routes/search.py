@@ -11,16 +11,9 @@ from pair.model.chat_once import warm_in_flight
 from pair.model.knobs import search_note_limit
 from pair.model.modes import mode_table
 from pair.routes.base import safe_write
-from pair.search.answer import (
-    DIRECT_BUDGET_S,
-    NO_FACT,
-    from_memory,
-    ground_reply,
-    keep_direct_miss,
-    needs_longer_lookup,
-)
-from pair.search.lookup import lookup_web
-from pair.search.plan import news_query
+from pair.search.answer import DIRECT_BUDGET_S, NO_FACT, from_memory, ground_reply
+from pair.search.providers import budget, keep_miss
+from pair.search.retrieve import lookup_web
 from pair.turn.route import ask
 from pair.turn.shape import page_notes, search_result_text
 
@@ -53,18 +46,22 @@ def _join_cancel(thread, timeout: float | None, cancel=None) -> None:
         thread.join(0.25)
 
 
-def _begin_lookup(prompt: str, model: str) -> dict:
+def _begin_lookup(prompt: str, model: str, sources=()) -> dict:
     """Start the lookup before the decode slot, so it overlaps the queue wait."""
     cap = _source_cap(model)
     holder: dict = {}
     started = time.perf_counter()
-    budget = DIRECT_BUDGET_S if needs_longer_lookup(prompt) else SEARCH_BUDGET_S
-    deadline = time.monotonic() + budget
+    long = budget(prompt, sources) > SEARCH_BUDGET_S
+    deadline = time.monotonic() + (DIRECT_BUDGET_S if long else SEARCH_BUDGET_S)
 
     def _lookup() -> None:
         try:
             holder["found"] = lookup_for_brain(
-                prompt, local=lookup_web, limit=cap, deadline=deadline
+                prompt,
+                local=lookup_web,
+                limit=cap,
+                deadline=deadline,
+                sources=sources,
             )
         except Exception:
             holder["found"] = None
@@ -86,6 +83,7 @@ def _with_search(
     model: str = "",
     cancel=None,
     job: dict | None = None,
+    sources=(),
 ):
     """On pi4, attach public notes when a lookup already ran. Failures stay local.
 
@@ -97,14 +95,14 @@ def _with_search(
         _join_cancel(warm, 40, cancel)
         return messages, None
     if job is None:
-        job = _begin_lookup(prompt, model)
+        job = _begin_lookup(prompt, model, sources)
     lookup = job["thread"]
     holder = job["holder"]
     cap = int(job["cap"])
     remain = max(0.0, float(job["deadline"]) - time.monotonic())
     _join_cancel(lookup, remain, cancel)
     found = holder.get("found") if not lookup.is_alive() else None
-    found = keep_direct_miss(prompt, found)
+    found = keep_miss(prompt, found, sources)
     status = found.get("status")
     if status not in ("ok", "failed"):
         status = "failed"
@@ -193,9 +191,9 @@ class SearchRoutes:
         box["thread"] = threading.Thread(target=write, name="draft", daemon=True)
         box["thread"].start()
 
-    def _ground(self, reply: str, note, prompt: str) -> str:
+    def _ground(self, reply: str, note) -> str:
         """The reply the sources support. Nothing they support is the draft."""
-        grounded = ground_reply(reply, note, news_query(prompt))
+        grounded = ground_reply(reply, note)
         draft = self._draft_text()
         return (
             from_memory(draft)
@@ -214,7 +212,7 @@ class SearchRoutes:
     def _timed_search(self, *args, job=None, **kwargs):
         started = time.perf_counter()
         try:
-            return _with_search(*args, job=job, **kwargs)
+            return _with_search(*args, job=job, sources=self._sources, **kwargs)
         finally:
             origin = job["started"] if isinstance(job, dict) else started
             self._search_ms = int((time.perf_counter() - origin) * 1000)
@@ -233,7 +231,8 @@ class SearchRoutes:
         if row is None:
             return
         query = str(row.get("q") or row.get("query") or "")
-        found = lookup_web(query) if isinstance(query, str) else {}
+        wanted = row.get("sources")
+        found = lookup_web(query, sources=wanted if isinstance(wanted, list) else ())
         if not isinstance(found, dict):
             found = {}
         payload = {

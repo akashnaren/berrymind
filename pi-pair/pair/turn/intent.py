@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from pair.search.plan import Plan, understand
+from pair.turn import calc, chart
 from pair.turn.route import CHAT as ROUTE_CHAT
 from pair.turn.route import WORLD
 from pair.turn.shape import ATTACH_MARK, user_question
@@ -28,7 +28,8 @@ class Decision:
     intent: str
     search: bool
     images: bool
-    plan: Plan
+    local: str = ""
+    query: str = ""
     mode: str = "flash"
 
 
@@ -48,16 +49,16 @@ def decide(
     """
     raw = prompt or ""
     line = user_question(raw)
-    plan = understand(line)
+    local = calc.answer(line) or chart.reply(line)
     if ATTACH_MARK in raw:
-        return Decision(TOOL, False, True, plan)
-    if plan.local:
-        return Decision(ASK, False, False, plan)
+        return Decision(TOOL, False, True, query=line)
+    if local:
+        return Decision(ASK, False, False, local, line)
     if route is None:
-        return Decision(ASK, forced, False, plan)
+        return Decision(ASK, forced, False, query=line)
     label, question = route(line, before, answer)
     if label == ROUTE_CHAT:
-        return Decision(CHAT, False, False, plan)
+        return Decision(CHAT, False, False, query=line)
     if label != WORLD:
-        return Decision(FOLLOW if prior else ASK, False, False, plan)
-    return Decision(ASK, forced, False, understand(question))
+        return Decision(FOLLOW if prior else ASK, False, False, query=line)
+    return Decision(ASK, forced, False, query=question)

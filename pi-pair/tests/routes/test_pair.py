@@ -644,7 +644,7 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(OllamaFake.last_payload["options"]["num_ctx"], 2048)
         self.assertEqual(OllamaFake.last_payload["keep_alive"], -1)
         self.assertIsInstance(OllamaFake.last_payload["keep_alive"], int)
-        self.assertEqual(OllamaFake.last_payload["options"]["num_predict"], 256)
+        self.assertEqual(OllamaFake.last_payload["options"]["num_predict"], 128)
         self.assertEqual(OllamaFake.last_payload["options"]["num_thread"], 4)
         self.assertEqual(OllamaFake.last_payload["options"]["num_batch"], 128)
         stream = urllib.request.Request(

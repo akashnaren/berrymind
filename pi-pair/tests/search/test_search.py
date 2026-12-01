@@ -11,9 +11,7 @@ import pair.search.lookup as search
 from pair.search.html_text import (
     page_headings,
     parse_ddg_page,
-    parse_hn_search,
     parse_news_rss,
-    parse_wiki_search,
 )
 from pair.search.lookup import (
     DEFAULT_RESULTS,
@@ -22,8 +20,8 @@ from pair.search.lookup import (
     SEARCH_TIMEOUT,
     _fetch,
     _public_http,
-    lookup_web,
 )
+from pair.search.retrieve import lookup_web
 
 FIXTURE = """
 <html><body>
@@ -582,40 +580,6 @@ _NEWS = """<?xml version="1.0"?>
 </channel></rss>
 """
 
-_WIKI = json.dumps(
-    {
-        "pages": [
-            {
-                "key": "Raspberry_Pi",
-                "title": "Raspberry Pi",
-                "excerpt": 'A series of small <span class="searchmatch">computers</span>.',
-            },
-            {"key": "", "title": "", "excerpt": "skip"},
-        ]
-    }
-)
-
-_HN = json.dumps(
-    {
-        "hits": [
-            {
-                "title": "Raspberry Pi 5 notes",
-                "url": "https://example.com/pi5",
-                "story_text": "The new board shipped.",
-                "created_at": "2026-11-29T12:00:00.000Z",
-                "objectID": "11",
-            },
-            {
-                "title": "Pi cluster",
-                "url": "",
-                "story_text": "",
-                "created_at": "2026-11-28T08:30:00Z",
-                "objectID": "22",
-            },
-        ]
-    }
-)
-
 _LITE = """
 <a class="result-link" href="https://example.com/nvda">NVDA quote</a>
 <td class="result-snippet">Last close 141.20</td>
@@ -636,22 +600,6 @@ class FeedParsers(unittest.TestCase):
                 "https://news.google.com/rss/articles/nvda-1",
                 "NVDA last 142.10",
                 "Nov 30, 2026 15:04 UTC",
-            ),
-            (
-                "wiki",
-                parse_wiki_search,
-                _WIKI,
-                "https://en.wikipedia.org/wiki/Raspberry_Pi",
-                "A series of small computers.",
-                "",
-            ),
-            (
-                "hn",
-                parse_hn_search,
-                _HN,
-                "https://example.com/pi5",
-                "The new board shipped.",
-                "Nov 29, 2026 12:00 UTC",
             ),
             (
                 "ddg",
@@ -675,10 +623,6 @@ class FeedParsers(unittest.TestCase):
             self.assertNotIn("<", rows[0]["snippet"], name)
         chopped = _NEWS[: _NEWS.rfind("</item>") + len("</item>")] + "<item><title>Cut"
         self.assertEqual(len(parse_news_rss(chopped, 5, _keep, 120, 240)), 2)
-        wiki = parse_wiki_search(_WIKI, 5, _keep, 120, 240)
-        self.assertEqual(len(wiki), 1)
-        hn = parse_hn_search(_HN, 5, _keep, 120, 240)
-        self.assertEqual(hn[1]["url"], "https://news.ycombinator.com/item?id=22")
 
     def test_lookup_uses_fixture_feeds_for_the_two_live_queries(self):
         previous = search._resolve
@@ -692,28 +636,19 @@ class FeedParsers(unittest.TestCase):
                 return _Resp(_NEWS, headers={"Content-Type": "application/rss+xml"})
             if "lite.duckduckgo.com" in url:
                 return _Resp(_LITE)
-            if "hn.algolia.com" in url:
-                return _Resp(_HN, headers={"Content-Type": "application/json"})
-            if "wikipedia.org" in url:
-                return _Resp(_WIKI, headers={"Content-Type": "application/json"})
             raise AssertionError(url)
 
         try:
-            for query in ("latest Nvidia stock price", "raspberry pi news"):
-                result = lookup_web(query, opener=opener)
-                self.assertEqual(result["status"], "ok", query)
-                blob = json.dumps(result)
-                self.assertNotIn("example.com/login", blob)
-                self.assertIn("Nov 30", result["context"])
-                self.assertNotIn("news.google.com", result["context"])
-                if "stock" in query:
-                    self.assertTrue(result["answer"].startswith("I couldn't"))
-                    self.assertNotIn("$", result["answer"])
-                    self.assertLessEqual(len(result["sources"]), 2)
-                else:
-                    self.assertGreaterEqual(len(result["sources"]), 3, query)
-                    hosts = {item["url"].split("/")[2] for item in result["sources"]}
-                    self.assertGreaterEqual(len(hosts), 2, query)
+            news = lookup_web("raspberry pi news", opener=opener)
+            self.assertEqual(news["status"], "ok")
+            self.assertIn("Nov 30", news["context"])
+            self.assertNotIn("news.google.com", news["context"])
+            self.assertTrue(news["answer"].startswith("- "))
+            # A quote provider that cannot reach Yahoo leaves the web to answer.
+            stock = lookup_web("latest Nvidia stock price", opener=opener)
+            self.assertEqual(stock["status"], "ok")
+            self.assertNotIn("answer", stock)
+            self.assertNotIn("example.com/login", json.dumps(stock))
         finally:
             search._resolve = previous
 
@@ -750,75 +685,3 @@ class PageReads(unittest.TestCase):
         self.assertNotIn(
             "Claude Monet", lookup_web("painters x", opener=opener)["context"]
         )
-
-
-class NamedSourceBesideSearch(unittest.TestCase):
-    """A named source answers only when the web pages agree, or say nothing."""
-
-    _FOUND = {
-        "status": "ok",
-        "sources": [
-            {"title": "Vietnam", "url": "https://w.example/v", "source": "Wikidata"}
-        ],
-        "context": "x",
-        "answer": "The capital of Vietnam is Hanoi. (Wikidata)",
-    }
-    _PAGE = {"title": "Vietnam", "url": "https://a.example/v", "snippet": "{}"}
-
-    def _lookup(self, text, rows, found=None):
-        with (
-            mock.patch.object(search, "_direct", return_value=found or self._FOUND),
-            mock.patch.object(search, "_collect", return_value=rows) as collect,
-        ):
-            return search.lookup_web(text, opener=object()), collect
-
-    def test_the_answer_stands_when_the_pages_say_it(self):
-        rows = [{**self._PAGE, "snippet": "Hanoi is the capital."}]
-        found, _ = self._lookup("capital of Vietnam", rows)
-        self.assertEqual(found, self._FOUND)
-
-    def test_the_answer_stands_when_there_are_no_pages(self):
-        found, _ = self._lookup("capital of Vietnam", [])
-        self.assertEqual(found, self._FOUND)
-
-    def test_the_pages_win_when_they_never_say_it(self):
-        rows = [{**self._PAGE, "snippet": "Saigon is the largest city."}]
-        found, _ = self._lookup("capital of Vietnam", rows)
-        self.assertNotIn("answer", found)
-        self.assertEqual(found["sources"][0]["url"], "https://a.example/v")
-
-    def test_a_wikipedia_lead_is_one_more_source_not_the_answer(self):
-        lead = {
-            "status": "ok",
-            "sources": [
-                {
-                    "title": "Vietnam (country overview)",
-                    "url": "https://w.example/v",
-                    "source": "Wikipedia",
-                }
-            ],
-            "context": "Vietnam is a country.",
-            "answer": "Vietnam is a country. (Wikipedia)",
-        }
-        rows = [{**self._PAGE, "snippet": "Hanoi is the capital."}]
-        found, _ = self._lookup("capital of Vietnam", rows, lead)
-        self.assertNotIn("answer", found)
-        self.assertEqual(len(found["sources"]), 2)
-
-    def test_a_failed_live_lookup_falls_to_the_pages(self):
-        failed = {
-            "status": "failed",
-            "sources": [],
-            "context": "",
-            "answer": "no quote",
-        }
-        rows = [{**self._PAGE, "snippet": "It costs $499."}]
-        found, collect = self._lookup("Apple stock price", rows, failed)
-        self.assertNotIn("answer", found)
-        collect.assert_called_once()
-
-    def test_a_live_answer_does_not_wait_for_the_pages(self):
-        live = {"status": "ok", "sources": [], "context": "", "answer": "49F"}
-        found, collect = self._lookup("weather in Portland", [], live)
-        self.assertEqual(found["answer"], "49F")
-        collect.assert_not_called()

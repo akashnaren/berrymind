@@ -15,13 +15,8 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from pair.search.plan import EXPLAIN, items, news_query, understand
-
-NEWS_PREDICT = 120
 _QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY", "INDEX"})
 MIN_SCORE = 20000
-SETTLED_POPULATION = 100000
-FACT_PREDICT = 110
 NO_FACT = "I couldn't find reliable information on that. Try other wording?"
 NO_ANSWER = "NONE"
 NOTE_SNIPPET = 200
@@ -30,12 +25,8 @@ IDENTITY = (
     "I'm BerryMind, a private assistant running on a small cluster of "
     "Raspberry Pis. Ask me anything."
 )
-QUOTE_MISS = "I couldn't get a live quote right now."
-FORECAST_MISS = "I couldn't get the forecast right now."
-LOOKUP_MISS = "I couldn't look that up right now."
-# News stays on a 3s fetch and a 4s lookup. Weather and quotes get 7s on the
-# node that runs them. The mesh read and the chat join sit just above that.
-STRUCTURED_BUDGET = 7.0
+# Weather and quotes get 7s on the node that runs them. The mesh read and the
+# chat join sit just above that.
 DIRECT_READ_S = 8.0
 DIRECT_BUDGET_S = 8.5
 
@@ -50,6 +41,10 @@ _FACT = re.compile(
     r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\b",
     re.I,
 )
+_EXPLAIN = re.compile(r"(?:how|why|explain)\b", re.I)
+_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+(.+)$")
+_SERIES = re.compile(r"\s*(?:,|;|\band\b)\s*")
+_ITEM_TAIL = re.compile(r"\s+[\u2013\u2014-]\s+|\s*[(:]")
 _NOTE_LINE = re.compile(r"^\s*note\s*:", re.I)
 _MONTHS = (
     "Jan",
@@ -75,33 +70,6 @@ def lead_sentences(text: str, cap: int) -> str:
             break
         out = f"{out} {sentence}".strip()
     return out[:cap]
-
-
-def needs_longer_lookup(query: str) -> bool:
-    """Weather and quotes do two fetches. News and chat stay on the 4s budget."""
-    return understand(query).kind in ("weather", "quote", "capital", "fact")
-
-
-def direct_miss(query: str) -> str:
-    return {"weather": FORECAST_MISS, "quote": QUOTE_MISS}.get(
-        understand(query).kind, ""
-    )
-
-
-def keep_direct_miss(query: str, found) -> dict:
-    """A timed-out weather or quote lookup still shows its honest sentence."""
-    if not isinstance(found, dict):
-        found = {"status": "failed", "sources": [], "context": ""}
-    if str(found.get("answer") or "").strip():
-        return found
-    line = direct_miss(query)
-    if not line:
-        return found
-    copied = dict(found)
-    copied["answer"] = line
-    if copied.get("status") not in ("ok", "failed"):
-        copied["status"] = "failed"
-    return copied
 
 
 def identity_line(prompt: str) -> str:
@@ -177,10 +145,6 @@ def pick_place(results, asked: str) -> dict | None:
     close = [row for row in rows if score(row) * _REGION_TIE >= top]
     us = [row for row in close if str(row.get("country_code") or "").upper() == "US"]
     return max(us or close, key=score)
-
-
-def settled(place) -> bool:
-    return bool(place) and (place.get("population") or 0) >= SETTLED_POPULATION
 
 
 def condition_words(code) -> str:
@@ -456,128 +420,6 @@ def _words(text: str) -> list[str]:
     ]
 
 
-def render_capital(place: str, capital: str, source: str) -> str:
-    name = " ".join((place or "").split())
-    city = " ".join((capital or "").split()).strip(" .")
-    if not name or not city:
-        return ""
-    return f"The capital of {name} is {city}. ({source})"
-
-
-def pick_entity(ids, claims: dict, sizes: dict) -> str:
-    """The hit that has the asked property; more sitelinks wins when several do."""
-    have = [qid for qid in ids if claims.get(qid)]
-    return max(have, key=lambda qid: sizes.get(qid, 0), default="")
-
-
-def coordinates(claims) -> tuple[float, float] | None:
-    """Latitude and longitude from a wbgetclaims P625 body."""
-    rows = claims.get("P625") if isinstance(claims, dict) else None
-    for claim in rows if isinstance(rows, list) else []:
-        try:
-            value = claim["mainsnak"]["datavalue"]["value"]
-            return float(value["latitude"]), float(value["longitude"])
-        except (KeyError, TypeError, ValueError):
-            continue
-    return None
-
-
-def _snak_id(claim: dict) -> str:
-    snak = claim.get("mainsnak") if isinstance(claim.get("mainsnak"), dict) else {}
-    value = snak.get("datavalue") if isinstance(snak.get("datavalue"), dict) else {}
-    data = value.get("value") if isinstance(value.get("value"), dict) else {}
-    return str(data.get("id") or "")
-
-
-def _p36(claims) -> str:
-    """Preferred P36, else the first normal one. Deprecated ranks are skipped."""
-    rows = claims.get("P36") if isinstance(claims, dict) else None
-    if not isinstance(rows, list):
-        return ""
-    normal = ""
-    for claim in rows:
-        if not isinstance(claim, dict):
-            continue
-        qid = _snak_id(claim)
-        if not qid or claim.get("rank") == "deprecated":
-            continue
-        if claim.get("rank") == "preferred":
-            return qid
-        if not normal:
-            normal = qid
-    return normal
-
-
-def capital_qid(payload) -> str:
-    """P36 from a wbgetclaims body, or from a wbgetentities body."""
-    if not isinstance(payload, dict):
-        return ""
-    found = _p36(payload.get("claims"))
-    if found:
-        return found
-    entities = (
-        payload.get("entities") if isinstance(payload.get("entities"), dict) else {}
-    )
-    for entity in entities.values():
-        if not isinstance(entity, dict):
-            continue
-        found = _p36(entity.get("claims"))
-        if found:
-            return found
-    return ""
-
-
-def entity_label(payload, qid: str = "") -> str:
-    entities = payload.get("entities") if isinstance(payload, dict) else None
-    if not isinstance(entities, dict):
-        return ""
-    entity = entities.get(qid) if qid else None
-    if not isinstance(entity, dict):
-        for item in entities.values():
-            if isinstance(item, dict):
-                entity = item
-                break
-    if not isinstance(entity, dict):
-        return ""
-    labels = entity.get("labels") if isinstance(entity.get("labels"), dict) else {}
-    english = labels.get("en") if isinstance(labels.get("en"), dict) else {}
-    return str(english.get("value") or "")
-
-
-_NUMBER_UNIT = re.compile(
-    r"\d[\d,.]*\s*(?:[a-zA-Z\u00b0%\u00b5\u22c5\u00b2\u00b3/\u2212-]+)"
-)
-
-
-def extract_fact(subject: str, extract: str, numeric: bool = False) -> str:
-    """One sentence from a Wikipedia extract that names the asked attribute.
-
-    For a measurable attribute a sentence that gives a number and unit wins.
-    """
-    attribute, _, target = (subject or "").lower().partition(" of ")
-    attr_words = _words(attribute)
-    target_words = _words(target)
-    if not attr_words:
-        return ""
-    best = ""
-    best_key = (-1, -1, -1, 0)
-    for index, sentence in enumerate(_SENTENCE.split(extract or "")):
-        text = " ".join(sentence.split())
-        if not text:
-            continue
-        low = text.lower()
-        attr_hit = sum(word in low for word in attr_words)
-        if attr_hit == 0:
-            continue
-        target_hit = sum(word in low for word in target_words)
-        figure = int(numeric and bool(_NUMBER_UNIT.search(text)))
-        key = (figure, attr_hit + target_hit, attr_hit, -index)
-        if key > best_key:
-            best_key = key
-            best = text
-    return best
-
-
 def _stem(word: str) -> str:
     return (
         word[:-1] if len(word) > 3 and word.endswith("s") and word[-2] != "s" else word
@@ -639,102 +481,6 @@ def rank_pages(pages, subject: str, phrase: str = "", query: str = "") -> dict |
     return best[1] if best else None
 
 
-def claim_values(claims, prop: str, limit: int = 3) -> list[dict]:
-    """The datavalues of a wbgetclaims body: preferred rank first, the latest dated one for a series."""
-    rows = claims.get("claims", {}).get(prop) if isinstance(claims, dict) else None
-    live = [
-        c for c in rows or [] if isinstance(c, dict) and c.get("rank") != "deprecated"
-    ]
-    best = [c for c in live if c.get("rank") == "preferred"] or live
-
-    def dated(claim) -> str:
-        try:
-            return claim["qualifiers"]["P585"][0]["datavalue"]["value"]["time"]
-        except (KeyError, IndexError, TypeError):
-            return ""
-
-    best = sorted(best, key=dated, reverse=True) if any(map(dated, best)) else best
-    values = []
-    for claim in best[:limit]:
-        try:
-            snak = claim["mainsnak"]["datavalue"]
-            values.append({"type": snak["type"], "value": snak["value"]})
-        except (KeyError, TypeError):
-            continue
-    if values and values[0]["type"] != "wikibase-entityid":
-        return values[:1]
-    return values
-
-
-def value_refs(values) -> list[str]:
-    """Entity ids a rendered value needs a label for: item values and quantity units."""
-    out = []
-    for item in values:
-        value = item["value"]
-        if item["type"] == "wikibase-entityid":
-            out.append(str(value.get("id") or ""))
-        elif item["type"] == "quantity":
-            out.append(str(value.get("unit") or "").rsplit("/", 1)[-1])
-    return [q for q in out if q.startswith("Q")]
-
-
-def _number(amount) -> str:
-    number = float(amount)
-    if number == int(number):
-        return f"{int(number):,}"
-    return f"{number:,.2f}".rstrip("0").rstrip(".")
-
-
-def _moment(value: dict) -> str:
-    stamp = str(value.get("time") or "")
-    year, _, rest = stamp.lstrip("+-").partition("-")
-    era = " BCE" if stamp.startswith("-") else ""
-    precision = int(value.get("precision") or 9)
-    month, day = int(rest[:2] or 1), int(rest[3:5] or 1)
-    year = str(int(year))
-    if precision >= 11 and month and day:
-        return f"{day} {_MONTHS_LONG[month - 1]} {year}{era}"
-    if precision == 10 and month:
-        return f"{_MONTHS_LONG[month - 1]} {year}{era}"
-    return year + era
-
-
-_MONTHS_LONG = (
-    "January February March April May June July August September October "
-    "November December"
-).split()
-
-
-def render_value(item: dict, labels: dict) -> str:
-    value = item["value"]
-    if item["type"] == "wikibase-entityid":
-        return labels.get(str(value.get("id") or ""), "")
-    if item["type"] == "quantity":
-        unit = labels.get(str(value.get("unit") or "").rsplit("/", 1)[-1], "")
-        return f"{_number(value['amount'])} {unit}".strip()
-    if item["type"] == "time":
-        return _moment(value)
-    if item["type"] == "string":
-        return str(value)
-    if item["type"] == "monolingualtext":
-        return str(value.get("text") or "")
-    return ""
-
-
-def render_attribute(subject: str, prop: str, values, labels: dict) -> str:
-    shown = [t for t in (render_value(v, labels) for v in values) if t]
-    if not (subject and prop and shown):
-        return ""
-    return f"{subject} - {prop}: {', '.join(shown)}. (Wikidata)"
-
-
-def quote_miss(sources) -> str:
-    lines = [headline(item) for item in dedupe(sources, 2)]
-    if not lines:
-        return QUOTE_MISS
-    return QUOTE_MISS + "\n" + "\n".join(lines)
-
-
 def _facts(text: str) -> list[str]:
     found = []
     for match in _FACT.finditer(text or ""):
@@ -763,13 +509,6 @@ def _strip_meta(text: str) -> str:
     return "\n".join(kept).strip()
 
 
-_UNHELPFUL = re.compile(
-    r"\b(?:couldn't|could not|can't|cannot|don't have|do not have|no (?:reliable )?information|"
-    r"unable|not able|not sure)\b",
-    re.I,
-)
-
-
 def _source_names(sources) -> list[str]:
     names = []
     for item in dedupe(sources or [], 3):
@@ -783,22 +522,17 @@ def _source_names(sources) -> list[str]:
     return names
 
 
-def cite_sources(reply: str, note, news: bool = True) -> str:
-    """An empty or empty-handed reply about the news becomes the note headlines,
-    and any other reply that names none of its sources gets them. Page titles
-    are not an answer to anything else, so those replies keep their words."""
+def cite_sources(reply: str, note) -> str:
+    """A reply that names none of its sources gets them. Page titles are not an
+    answer to anything, so an empty reply is a plain miss."""
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return reply
     sources = note.get("sources") or []
-    lines = [headline(item) for item in dedupe(sources, 3)]
-    lines = [line for line in lines if line not in ("- ", "-")]
     text = (reply or "").strip()
-    if not news and not text:
+    if not text:
         return NO_FACT
-    if news and lines and (not text or (len(text) < 220 and _UNHELPFUL.search(text))):
-        return "\n".join(lines)
     names = _source_names(sources)
-    if not text or not names or any(n.casefold() in text.casefold() for n in names):
+    if not names or any(n.casefold() in text.casefold() for n in names):
         return reply
     return f"{text}\n\nSources: {', '.join(names)}"
 
@@ -806,6 +540,23 @@ def cite_sources(reply: str, note, news: bool = True) -> str:
 def _plain(text: str) -> str:
     folded = unicodedata.normalize("NFKD", text or "")
     return "".join(ch for ch in folded if not unicodedata.combining(ch)).casefold()
+
+
+def items(answer: str) -> list[str]:
+    """The things a reply listed, in order: bullet lines, else a comma list
+    after a colon."""
+    text = answer or ""
+    rows = [m[1] for line in text.splitlines() if (m := _BULLET.match(line))]
+    if not rows and ":" in text:
+        rows = _SERIES.split(text.split(":", 1)[1].split("\n", 1)[0])
+        rows = rows if len(rows) > 1 else []
+    found = []
+    for row in rows:
+        name = _ITEM_TAIL.split(row.replace("*", "").replace("_", ""), 1)[0]
+        name = name.strip(" \"'\u201c\u201d.,")
+        if name and name not in found:
+            found.append(name)
+    return found
 
 
 def noted_items(reply: str, notes: str, titles=()) -> str:
@@ -825,11 +576,11 @@ def noted_items(reply: str, notes: str, titles=()) -> str:
     return "\n".join(f"- {name}" for name in kept.values())
 
 
-def ground_reply(reply: str, note, news: bool = True) -> str:
+def ground_reply(reply: str, note) -> str:
     """Drop a reply that states a number or date the notes do not contain, then cite.
 
-    A list reply keeps only the items the notes name. Outside the news a reply
-    the notes cannot support is a plain miss, not a page of source titles."""
+    A list reply keeps only the items the notes name. A reply the notes cannot
+    support is a plain miss, not a page of source titles."""
     text = _strip_meta(reply)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return text
@@ -838,19 +589,14 @@ def ground_reply(reply: str, note, news: bool = True) -> str:
     notes = str(note.get("prompt_note") or note.get("context") or "")
     if len(items(text)) >= 2:
         titles = [str(row.get("title") or "") for row in note.get("sources") or []]
-        return cite_sources(noted_items(text, notes, titles), note, news)
+        return cite_sources(noted_items(text, notes, titles), note)
     if notes and invented(text, notes):
-        lines = [headline(item) for item in dedupe(note.get("sources") or [], 3)]
-        lines = [line for line in lines if line not in ("- ", "-")]
-        if not news:
-            return NO_FACT
-        if lines:
-            return "\n".join(lines)
-    return cite_sources(text, note, news)
+        return NO_FACT
+    return cite_sources(text, note)
 
 
 def explains(question: str) -> bool:
-    return EXPLAIN.match(understand(question).query) is not None
+    return _EXPLAIN.match(" ".join((question or "").split())) is not None
 
 
 def limit_sentences(text: str, count: int = 5) -> str:
@@ -862,32 +608,6 @@ def limit_sentences(text: str, count: int = 5) -> str:
     return " ".join(parts[:count]) if len(parts) > count else text
 
 
-def topic_note(note) -> bool:
-    """A Wikipedia lead from a general-fact lookup: notes for the model, no direct answer."""
-    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
-        return False
-    sources = note.get("sources") or []
-    return (
-        bool(sources)
-        and isinstance(sources[0], dict)
-        and (sources[0].get("source") == "Wikipedia")
-    )
-
-
-def news_token_cap(prompt: str, note, max_tokens) -> int:
-    try:
-        cap = int(max_tokens or NEWS_PREDICT)
-    except (TypeError, ValueError):
-        cap = NEWS_PREDICT
-    if topic_note(note):
-        return min(cap, FACT_PREDICT)
-    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
-        return cap
-    if not news_query(prompt):
-        return cap
-    return min(cap, NEWS_PREDICT)
-
-
 def from_memory(draft: str) -> str:
     """The model's own draft when the sources gave nothing: said so, with the
     draft's own hedges kept. With no draft it is the plain miss."""
@@ -895,8 +615,8 @@ def from_memory(draft: str) -> str:
     return f"{text}\n\n{MEMORY_NOTE}" if text else NO_FACT
 
 
-def settle_search(prompt, note, max_tokens, grounded, draft=lambda: None):
-    """Direct answer skips the model. A news note only shortens the decode.
+def settle_search(note, max_tokens, grounded, draft=lambda: None):
+    """A direct answer skips the model.
 
     A search that found nothing answers from the draft, marked as memory.
     """
@@ -908,4 +628,4 @@ def settle_search(prompt, note, max_tokens, grounded, draft=lambda: None):
         written = draft()
         if written is not None:
             return from_memory(written), max_tokens
-    return None, news_token_cap(prompt, note, max_tokens)
+    return None, max_tokens

@@ -93,8 +93,7 @@ class Decisions(unittest.TestCase):
             answer="Stockholm.",
             route=_sorted(WORLD, "capital of Denmark"),
         )
-        self.assertEqual(choice.plan.query, "capital of Denmark")
-        self.assertEqual(choice.plan.kind, "capital")
+        self.assertEqual(choice.query, "capital of Denmark")
 
     def test_search_off_never_searches(self):
         self.assertFalse(

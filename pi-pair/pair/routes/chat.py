@@ -30,11 +30,12 @@ from pair.search.answer import (
     identity_line,
     settle_search,
 )
+from pair.search.providers import answers_alone
 from pair.turn.abilities import tail_hints
 from pair.turn.intent import CHAT, decide
 from pair.turn.moderate import moderate
 from pair.turn.route import route
-from pair.turn.search_ask import web_search_request
+from pair.turn.search_ask import preferred_sources, web_search_request
 from pair.turn.shape import (
     GROUNDED_RULE,
     NO_RESULTS_RULE,
@@ -193,6 +194,7 @@ class ChatRoutes:
         self._decide_label = ""
         self._search_query = ""
         self._draft = None
+        self._sources = ()
         self._usage = {}
         self._ttft_ms = 0
         self._queue_t0 = None
@@ -204,7 +206,7 @@ class ChatRoutes:
             return False
         self._decide_source = "user"
         self._decide_label = "search"
-        self._search_query = decision.plan.query
+        self._search_query = decision.query
         return True
 
     def _shape(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
@@ -416,6 +418,7 @@ class ChatRoutes:
             return
         try:
             force_search = web_search_request(data)
+            self._sources = preferred_sources(data)
         except ValueError as error:
             self._error(str(error), status=400)
             return
@@ -512,8 +515,8 @@ class ChatRoutes:
         )
         do_search = self._arm_search(decision, mesh)
         temperature = _cap_temperature(temperature, do_search)
-        if who or decision.plan.local:
-            grounded = who or decision.plan.entity
+        if who or decision.local:
+            grounded = who or decision.local
             do_search = False
         elif decision.intent == CHAT and not do_search:
             # Small talk: a direct short reply. No search, facts, or history.
@@ -521,7 +524,7 @@ class ChatRoutes:
             temperature = min(temperature, SMALLTALK_TEMPERATURE)
             max_tokens = min(int(max_tokens or SMALLTALK_PREDICT), SMALLTALK_PREDICT)
         use_model = grounded is None
-        if do_search and decision.plan.kind not in ("weather", "quote"):
+        if do_search and not answers_alone(self._search_query or prompt, self._sources):
             self._begin_draft(peer, kind, model, self._search_query or prompt)
         slot = {"held": False, "waiting": False}
         if use_model:
@@ -589,7 +592,7 @@ class ChatRoutes:
                         job=None,
                     )
                     grounded, max_tokens = settle_search(
-                        prompt, search_note, max_tokens, grounded, self._draft_text
+                        search_note, max_tokens, grounded, self._draft_text
                     )
                 source_rows = list(outbound)
                 outbound = self._shape(
