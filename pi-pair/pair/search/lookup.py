@@ -36,10 +36,10 @@ from pair.search.answer import (
     FORECAST_MISS,
     LOOKUP_MISS,
     STRUCTURED_BUDGET,
+    bare_stems,
     capital_qid,
     claim_values,
     coordinates,
-    entity_label,
     extract_fact,
     lead_sentences,
     name_words,
@@ -58,7 +58,6 @@ from pair.search.answer import (
     render_quote,
     render_weather,
     settled,
-    stems,
     value_refs,
 )
 from pair.search.html_text import (
@@ -84,6 +83,8 @@ VERTICAL_SIBLING = {
     "height": "elevation",
     "altitude": "elevation",
 }
+ATTRIBUTE_TRIES = 4
+ITEM_POOL = 20
 GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
@@ -852,7 +853,12 @@ def _geocode(name: str, opener, deadline: float) -> list[dict]:
     body, _ctype = _fetch_retry(url, opener, deadline)
     geo = json.loads(body.decode("utf-8", "replace") or "{}")
     rows = geo.get("results") if isinstance(geo, dict) else []
-    return [row for row in rows or [] if isinstance(row, dict)]
+    rows = [row for row in rows or [] if isinstance(row, dict)]
+    # The geocoder also matches alternate names, so a bigger town can come back
+    # for a name it does not carry. Rows named as asked are the candidates.
+    asked = set(name_words(name))
+    named = [r for r in rows if set(name_words(r.get("name"))) <= asked]
+    return named or rows
 
 
 def _alias_places(place: str, opener, deadline: float) -> list[dict]:
@@ -1128,19 +1134,25 @@ def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
     (height for elevation).
     """
     sibling = VERTICAL_SIBLING.get(plan.attr)
-    asks = [(plan.entity, "item"), (plan.attr, "property")]
-    asks += [(sibling, "property")] if sibling else []
+    asks = [(plan.entity, "item", ITEM_POOL), (f"the {plan.entity}", "item", ITEM_POOL)]
+    asks += [(plan.attr, "property", 5)]
+    asks += [(sibling, "property", 5)] if sibling else []
     with ThreadPoolExecutor(max_workers=len(asks)) as pool:
-        items, props, *more = pool.map(
-            lambda ask: _wd_search(ask[0], ask[1], opener, deadline), asks
+        found, titled, props, *more = pool.map(
+            lambda ask: _wd_search(ask[0], ask[1], opener, deadline, ask[2]), asks
         )
     props = props + [r for rows in more for r in rows if r not in props]
-    exact = [r for r in items if stems(r.get("label")) == stems(plan.entity)]
-    pool_ids = [str(r["id"]) for r in exact or items if r.get("id")]
+    items = list({r["id"]: r for r in found + titled if r.get("id")}.values())
+
+    def matched(row: dict) -> bool:
+        text = (row.get("match") or {}).get("text") or row.get("label")
+        return bare_stems(text) == bare_stems(plan.entity)
+
+    pool_ids = [str(r["id"]) for r in items]
+    exact = {str(r["id"]) for r in items if matched(r)}
     if not pool_ids or not props:
         return None
     sizes = _sitelinks(pool_ids, opener, deadline) if len(pool_ids) > 1 else {}
-    qid = max(pool_ids, key=lambda i: sizes.get(i, 0))
     words = name_words(plan.attr)
     kinds = _answer_types(plan.query) | ({"quantity"} if plan.numeric else set())
 
@@ -1157,7 +1169,7 @@ def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
     ranked += [r for r in props if not named(r)] if "quantity" in kinds else []
     pids = [str(r["id"]) for r in ranked if r.get("id")]
 
-    def claims(pid: str) -> dict:
+    def claims(qid: str, pid: str) -> dict:
         try:
             # A series (population) is large; its preferred claim is small.
             body = _claims(qid, pid, opener, deadline, "preferred")
@@ -1167,14 +1179,33 @@ def _attribute(plan: Plan, opener, deadline: float) -> dict | None:
         except Exception:
             return {}
 
-    with ThreadPoolExecutor(max_workers=max(1, len(pids))) as pool:
-        bodies = list(pool.map(claims, pids))
-    for pid, body in zip(pids, bodies):
-        values = [v for v in claim_values(body, pid) if not kinds or v["type"] in kinds]
-        if values:
-            break
-    else:
+    def held(qid: str) -> tuple[str, list[dict]] | None:
+        with ThreadPoolExecutor(max_workers=max(1, len(pids))) as pool:
+            bodies = list(pool.map(lambda pid: claims(qid, pid), pids))
+        for pid, body in zip(pids, bodies):
+            values = [
+                v for v in claim_values(body, pid) if not kinds or v["type"] in kinds
+            ]
+            if values:
+                return pid, values
         return None
+
+    # An entity counts when it carries the property (the book has an author, the
+    # film of it does not). The exactly named, most linked one is tried first;
+    # only when it lacks the property are the other well linked hits tried at once.
+    def rank(qid: str) -> tuple[bool, int]:
+        return qid not in exact, -sizes.get(qid, 0)
+
+    order = sorted(pool_ids, key=rank)
+    qid, picked = order[0], held(order[0])
+    if not picked:
+        rest = sorted(order[1:], key=lambda i: -sizes.get(i, 0))[:ATTRIBUTE_TRIES]
+        with ThreadPoolExecutor(max_workers=max(1, len(rest))) as pool:
+            have = [(q, h) for q, h in zip(rest, pool.map(held, rest)) if h]
+        if not have:
+            return None
+        qid, picked = min(have, key=lambda found: rank(found[0]))
+    pid, values = picked
     labels = _labels([qid, pid, *value_refs(values)], opener, deadline)
     name = labels.get(qid) or plan.entity
     text = render_attribute(name, labels.get(pid) or plan.attr, values, labels)
@@ -1220,6 +1251,7 @@ def _labels(ids, opener, deadline: float) -> dict[str, str]:
             "ids": "|".join(dict.fromkeys(ids)),
             "props": "labels",
             "languages": "en",
+            "languagefallback": "1",
             "format": "json",
         },
         opener,
@@ -1232,14 +1264,16 @@ def _labels(ids, opener, deadline: float) -> dict[str, str]:
     }
 
 
-def _wd_search(term: str, kind: str, opener, deadline: float) -> list[dict]:
+def _wd_search(
+    term: str, kind: str, opener, deadline: float, limit: int = 5
+) -> list[dict]:
     found = _wikidata(
         {
             "action": "wbsearchentities",
             "search": term,
             "language": "en",
             "format": "json",
-            "limit": "5",
+            "limit": str(limit),
             "type": kind,
         },
         opener,
@@ -1298,18 +1332,7 @@ def _capital(place: str, opener, deadline: float) -> dict | None:
     if not found:
         return None
     city_id = capital_qid(found[1])
-    label = _wikidata(
-        {
-            "action": "wbgetentities",
-            "ids": city_id,
-            "props": "labels",
-            "languages": "en",
-            "format": "json",
-        },
-        opener,
-        deadline,
-    )
-    city = entity_label(label, city_id)
+    city = _labels([city_id], opener, deadline).get(city_id, "")
     text = render_capital(place, city, "Wikidata")
     if not text:
         return None

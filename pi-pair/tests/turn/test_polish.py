@@ -215,9 +215,12 @@ class Geocoding(unittest.TestCase):
         return {
             "name": name,
             "country_code": country,
-            "country": {"US": "United States", "FR": "France", "GB": "United Kingdom"}[
-                country
-            ],
+            "country": {
+                "US": "United States",
+                "FR": "France",
+                "GB": "United Kingdom",
+                "IT": "Italy",
+            }[country],
             "admin1": region,
             "population": population,
             "feature_code": code,
@@ -241,7 +244,10 @@ class Geocoding(unittest.TestCase):
             "latitude": 1.0,
             "longitude": 2.0,
         }
+        venice_it = self.town("Venice", "IT", "Veneto", 51_000, "PPLA")
+        venice_ca = self.town("Venice", "US", "California", 41_000)
         for asked, rows, expected in (
+            ("Venice", [venice_ca, venice_it], venice_it),
             ("Paris", [paris_tx, paris_fr], paris_fr),
             ("Paris", [paris_fr, paris_tx], paris_fr),
             ("London", [london_ky, london_uk], london_uk),

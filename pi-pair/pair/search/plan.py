@@ -53,7 +53,20 @@ _MEASURE_TO = re.compile(
 _WHAT_DOES = re.compile(
     r"^what\s+(\w+)\s+(?:does|do|did)\s+(?:the\s+)?(.+?)\s+(?:use|have|speak)$", re.I
 )
-_WHO_DID = re.compile(r"^who\s+(\w{3,}?)(?:ed|d)\s+(?:the\s+)?(.+)$", re.I)
+_WHO_DID = re.compile(
+    r"^who\s+(\w{3,}?(?:ed|d)|wrote|written|drew|drawn)\s+(?:the\s+)?(.+)$", re.I
+)
+# Verbs whose property is named by a different word; the rest use their stem.
+_WHO_NOUN = {
+    "wrote": "author",
+    "written": "author",
+    "authored": "author",
+    "painted": "creator",
+    "drew": "creator",
+    "drawn": "creator",
+    "sculpted": "creator",
+    "created": "creator",
+}
 _WHEN_DID = re.compile(
     r"^when\s+(?:did|was|were|is)\s+(?:the\s+)?(.+?)\s+"
     r"(end|ended|start|started|begin|began|founded|established|born|die|died)$",
@@ -179,12 +192,16 @@ def follow_up(text: str, prior: str) -> str:
     return re.sub(re.escape(slot), lambda _m: new, before, count=1, flags=re.I)
 
 
+def _who_property(verb: str) -> str:
+    return _WHO_NOUN.get(verb.lower()) or re.sub(r"(?:ed|d)$", "", verb.lower())
+
+
 def attribute(line: str) -> tuple[str, str] | None:
     """(subject, property words) when a line asks for one attribute of a thing."""
     for pattern, noun in (
         (_HOW_ADJ, lambda m: (m[2], _ADJ_NOUN[m[1].lower()])),
         (_WHEN_DID, lambda m: (m[1], _WHEN_NOUN[m[2].lower()])),
-        (_WHO_DID, lambda m: (m[2], m[1])),
+        (_WHO_DID, lambda m: (m[2], _who_property(m[1]))),
         (_MEASURE_TO, lambda m: (m[2], m[1])),
         (_WHAT_DOES, lambda m: (m[2], m[1])),
         (_ATTR_OF, lambda m: (m[2], m[1])),
