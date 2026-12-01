@@ -36,6 +36,7 @@ _DEFAULTS = {
     # Characters of search notes pasted into the prompt. Sources on the page
     # are not cut. A shorter note is a shorter prefill.
     "search_note_chars": 720,
+    "pro_search_note_chars": 1400,
     # Characters of one attachment kept in the prompt. The upload route may
     # return more for the composer. The model sees this cut, inside a fence.
     "attachment_chars": 1200,
@@ -152,10 +153,14 @@ def keep_alive(knobs: dict | None = None):
     return value
 
 
-def search_note_limit(knobs: dict | None = None) -> int:
+def search_note_limit(knobs: dict | None = None, pro: bool = False) -> int:
+    """Characters of notes for the prompt: the hard budget of the mode."""
     row = knobs if knobs is not None else inference_knobs()
     try:
-        return max(0, int(row.get("search_note_chars") or 0))
+        return max(
+            0,
+            int(row.get("pro_search_note_chars" if pro else "search_note_chars") or 0),
+        )
     except (TypeError, ValueError):
         return 0
 

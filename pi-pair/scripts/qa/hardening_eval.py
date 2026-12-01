@@ -33,6 +33,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hardening_cases import DEV, FAULTS
@@ -181,15 +182,17 @@ def grade(spec: str, ctx: dict) -> bool:
     return False
 
 
-def run_case(base: str, faults_path: str, case) -> dict:
+def run_case(base: str, faults_path: str, case, reqlog: str = "") -> dict:
     cls, turns, fault, spec = case
     table = FAULTS.get(fault or "", {})
     with open(faults_path, "w", encoding="utf-8") as handle:
         json.dump({}, handle)
     ctx = {"base": base, "images_ok": False}
     started = time.perf_counter()
-    status, text, rows = 200, "", []
+    status, text, rows, meta = 200, "", [], {}
     if cls == "images":
+        if reqlog:
+            open(reqlog, "w").close()
         with open(faults_path, "w", encoding="utf-8") as handle:
             json.dump(table, handle)
         status, body = post(
@@ -210,10 +213,17 @@ def run_case(base: str, faults_path: str, case) -> dict:
                 json.dump(table if last else {}, handle)
             rows.append({"role": "user", "content": line})
             started = time.perf_counter() if last else started
+            if last and reqlog:
+                open(reqlog, "w").close()
             status, body = post(base, "/v1/chat/completions", {"messages": rows})
+            meta = body if isinstance(body, dict) else {}
             text = reply_text(status, body)
             rows.append({"role": "assistant", "content": text})
     ctx.update(text=text, status=status, seconds=time.perf_counter() - started)
+    fetched = []
+    if reqlog and os.path.exists(reqlog):
+        fetched = [x for x in open(reqlog).read().split() if x]
+    timing = (meta.get("pi_timing") or {}) if cls != "images" else {}
     passed = grade(spec, ctx)
     with open(faults_path, "w", encoding="utf-8") as handle:
         json.dump({}, handle)
@@ -226,6 +236,11 @@ def run_case(base: str, faults_path: str, case) -> dict:
         "seconds": round(ctx["seconds"], 2),
         "status": status,
         "reply": text[:700],
+        "requests": len(fetched),
+        "dupes": len(fetched) - len(set(fetched)),
+        "dupe_urls": [u for u, n in Counter(fetched).items() if n > 1][:4],
+        "ptok": timing.get("prefill_tokens", 0),
+        "trace": meta.get("pi_trace"),
     }
 
 
@@ -241,6 +256,7 @@ def main() -> None:
     parser.add_argument("--out", default="/tmp/bm/hardening.jsonl")
     parser.add_argument("--set", default="dev", choices=("dev", "held"))
     parser.add_argument("--only", default="")
+    parser.add_argument("--reqlog", default="")
     args = parser.parse_args()
     if args.set == "held":
         from hardening_held import HELD as cases
@@ -251,7 +267,7 @@ def main() -> None:
     results = []
     with open(args.out, "w", encoding="utf-8") as out:
         for case in cases:
-            row = run_case(args.base, args.faults, case)
+            row = run_case(args.base, args.faults, case, args.reqlog)
             results.append(row)
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             out.flush()
@@ -260,16 +276,18 @@ def main() -> None:
                 + f"[{row['cls']}] {row['turns'][-1][:60]!r} {row['seconds']}s",
                 flush=True,
             )
-    print(f"{'class':12s} pass   p50(s) p90(s)")
+    print(f"{'class':12s} pass   p50(s) p90(s) ptok_p50 reqs_avg dupes")
     for cls in dict.fromkeys(r["cls"] for r in results):
         mine = [r for r in results if r["cls"] == cls]
         times = [r["seconds"] for r in mine]
         print(
             f"{cls:12s} {sum(r['ok'] for r in mine)}/{len(mine):<4d} {statistics.median(times):6.2f} {pct(times, 0.9):6.2f}"
+            f" {statistics.median([r['ptok'] for r in mine]):8.0f} {statistics.mean([r['requests'] for r in mine]):8.1f} {sum(r['dupes'] for r in mine):5d}"
         )
     times = [r["seconds"] for r in results]
     print(
         f"{'overall':12s} {sum(r['ok'] for r in results)}/{len(results):<4d} {statistics.median(times):6.2f} {pct(times, 0.9):6.2f}"
+        f" {statistics.median([r['ptok'] for r in results]):8.0f} {statistics.mean([r['requests'] for r in results]):8.1f} {sum(r['dupes'] for r in results):5d}"
     )
 
 

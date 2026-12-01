@@ -18,7 +18,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 from pair.search.answer import stems
-from pair.search.lookup import _decode, _fetch, web_results
+from pair.search.lookup import _decode, _fetch, _web_get, _web_put, web_results
 from pair.turn.chart import _SCALE, entities, fence, is_pie, pairs, wanted
 
 PAGES = 4
@@ -230,6 +230,16 @@ def _from_text(text: str, names: list[str]) -> list[tuple[str, float, str]]:
 
 
 def chart_reply(line: str, subject: str, opener=None) -> str:
+    """`_chart_reply`, with a finished chart reused for the cache lifetime."""
+    if opener is None and (hit := _web_get(line, "chart")):
+        return hit["answer"]
+    text = _chart_reply(line, subject, opener)
+    if opener is None and text.startswith("```"):
+        _web_put(line, {"status": "ok", "answer": text}, pinned="chart")
+    return text
+
+
+def _chart_reply(line: str, subject: str, opener=None) -> str:
     """The chart for a request with no data of its own, from numbers on pages.
 
     Fewer rows than asked for are charted with a note; no numbers at all is a
@@ -243,10 +253,10 @@ def chart_reply(line: str, subject: str, opener=None) -> str:
         text = fence(rows, title, is_pie(line), head)
         if want and len(rows) < want:
             text += f"\n\nOnly {len(rows)} of the {want} rows had numbers on the page, so the chart shows those."
-        return f"{text}\n\nSource: {host}." if host else text
+        return f"{text}\n\nSources: {host}" if host else text
     if rows:
         label, number, _unit = rows[0]
-        return f"| label | {head} |\n| --- | --- |\n| {label} | {number:g} |\n\nI found only one number, so there is nothing to chart. Source: {host}."
+        return f"| label | {head} |\n| --- | --- |\n| {label} | {number:g} |\n\nI found only one number, so there is nothing to chart.\n\nSources: {host}"
     return (
         "I couldn't find numbers to chart for that, so I haven't drawn a chart. "
         "Give me the values (for example: chart chips 3, pretzels 5) and I will."

@@ -74,6 +74,13 @@ class _Sock:
         return io.BytesIO(self.data)
 
 
+def _log(host: str, url: str) -> None:
+    path = os.environ.get("PI_FAULT_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(f"{host}{url}\n")
+
+
 def install() -> None:
     putrequest = http.client.HTTPConnection.putrequest
     getresponse = http.client.HTTPConnection.getresponse
@@ -82,6 +89,7 @@ def install() -> None:
         host = str(self.host or "").lower()
         if host.startswith(_LOCAL):
             return putrequest(self, method, url, *args, **kwargs)
+        _log(host, str(url))
         table = _table()
         if _hits(host, table.get("down")):
             raise OSError(f"injected: {host} is down")

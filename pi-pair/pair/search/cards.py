@@ -23,6 +23,8 @@ from pair.search.lookup import (
     _fetch,
     _literal_ip,
     _public_http,
+    _web_get,
+    _web_put,
 )
 
 MAX_ROWS = 8
@@ -34,6 +36,8 @@ URL_CAP = 400
 _META = re.compile(r"<meta\b[^>]*>", re.I)
 _OG = re.compile(r"""(?:property|name)\s*=\s*["']og:image(?::secure_url)?["']""", re.I)
 _CONTENT = re.compile(r"""content\s*=\s*["']([^"']+)["']""", re.I)
+
+LOOKUP_TTL = 3600.0
 
 
 def _og_image(page: str, opener, deadline: float) -> str:
@@ -53,12 +57,17 @@ def _named(name: str, opener, deadline: float) -> dict:
     for provider in providers.enabled():
         if provider.lookup is None:
             continue
+        tag = f"lookup:{provider.name}"
+        if opener is None and (hit := _web_get(name, tag)):
+            return hit["found"]
         stop = min(deadline, time.monotonic() + provider.timeout)
         try:
             found = provider.lookup(name, opener, stop)
         except Exception:
             continue
         if found:
+            if opener is None:
+                _web_put(name, {"status": "ok", "found": found}, LOOKUP_TTL, tag)
             return found
     return {}
 

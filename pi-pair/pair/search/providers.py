@@ -606,9 +606,11 @@ class Run:
         except Exception:
             self.found = None
 
-    def result(self) -> dict | None:
-        """The payload if it came back ok in time, else None."""
-        self._thread.join(max(0.0, self.deadline - time.monotonic()))
+    def result(self, within: float | None = None) -> dict | None:
+        """The payload if it came back ok in time, else None. `within` bounds the
+        wait without giving up on the run."""
+        wait = self.deadline - time.monotonic()
+        self._thread.join(max(0.0, wait if within is None else min(wait, within)))
         found = None if self._thread.is_alive() else self.found
         return found if found and found.get("status") == "ok" else None
 

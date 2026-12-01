@@ -29,7 +29,8 @@ from urllib.request import (
 )
 
 from pair.search.answer import pack_results
-from pair.search.html_text import page_headings, parse_ddg_page
+from pair.search.html_text import page_headings, parse_ddg_page, plain_text
+from pair.search.passages import best
 
 DDG_LITE = "https://lite.duckduckgo.com/lite/"
 DDG_HTML = "https://html.duckduckgo.com/html/"
@@ -48,6 +49,7 @@ PAGE_CAP = 160000
 PAGE_READ_S = 1.8
 HEADINGS_CAP = 100
 LEAD_CAP = 130
+TEXT_CAP = 40000
 MAX_REDIRECTS = 2
 # CGNAT, including Tailscale. Python 3.12 does not mark this range private.
 _CGNAT = ip_network("100.64.0.0/10")
@@ -602,12 +604,15 @@ def _instant(query: str, opener, limit: int, deadline: float) -> list[dict]:
     return found[:limit]
 
 
-def _read_pages(results: list[dict], opener, deadline: float) -> list[dict]:
-    """Add each result's page headings after its snippet, fetched in parallel,
-    and put the pages with the most headings first.
+def _read_pages(
+    results: list[dict], opener, deadline: float, question: str = "", budget: int = 0
+) -> list[dict]:
+    """Fetch every result's page in parallel and keep what answers the question.
 
-    A snippet describes a page; a page that lists things names them in its
-    headings. A page that is slow, blocked, or has none keeps its snippet.
+    With a question, each page is cut into passages and the best ones across all
+    pages (`passages.best`) replace its snippet, most relevant page first. Without
+    one, a page's headings follow its snippet and the pages with the most
+    headings come first. A page that is slow, blocked, or empty keeps its snippet.
     """
 
     def read(item: dict) -> dict:
@@ -615,25 +620,38 @@ def _read_pages(results: list[dict], opener, deadline: float) -> list[dict]:
             body, ctype = _fetch(
                 item["url"], opener, min(PAGE_READ_S, _time_left(deadline)), PAGE_CAP
             )
-            heads = (
-                page_headings(_decode(body), HEADINGS_CAP) if "html" in ctype else ""
-            )
+            html = _decode(body) if "html" in ctype else ""
         except Exception:
-            return item
-        if not heads:
-            return item
-        lead = str(item.get("snippet") or "")[:LEAD_CAP].rsplit(" ", 1)[0]
+            return {**item, "heads": 0}
+        heads = page_headings(html, HEADINGS_CAP) if html else ""
         return {
             **item,
-            "snippet": f"{lead} | {heads}".strip(" |"),
-            "heads": heads.count("|"),
+            "heads": heads.count("|") if heads else 0,
+            "_heads": heads,
+            "_text": plain_text(html, TEXT_CAP) if question and html else "",
         }
 
     if not results:
         return results
     with ThreadPoolExecutor(max_workers=len(results)) as pool:
         read_all = list(pool.map(read, results))
-    return sorted(read_all, key=lambda item: -item.get("heads", 0))
+    picked = best(
+        question, {i: r.get("_text", "") for i, r in enumerate(read_all)}, budget
+    )
+    out = []
+    for index, item in enumerate(read_all):
+        heads = item.pop("_heads", "")
+        item.pop("_text", None)
+        kept = picked.get(index, [])
+        lead = str(item.get("snippet") or "")[:LEAD_CAP].rsplit(" ", 1)[0]
+        if kept:
+            item["snippet"] = " ".join(text for _score, text in kept)
+        elif heads:
+            item["snippet"] = f"{lead} | {heads}".strip(" |")
+        item["passages"] = len(kept)
+        item["rank"] = max((score for score, _text in kept), default=0.0)
+        out.append(item)
+    return sorted(out, key=lambda item: -(item["rank"] + 0.05 * item.get("heads", 0)))
 
 
 def _pack(results: list[dict], limit: int) -> dict:

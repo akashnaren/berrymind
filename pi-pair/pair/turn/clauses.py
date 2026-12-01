@@ -15,6 +15,15 @@ _BREAK = re.compile(
 )
 
 
+def leans(line: str) -> bool:
+    """True when a line cannot stand alone: it is very short, or points back with
+    a pronoun and names nothing itself."""
+    words = re.findall(r"[a-z']+", line.lower())
+    return len(line.split()) <= 4 or (
+        bool(_REFERS & set(words)) and not re.search(r"\s[A-Z]", line)
+    )
+
+
 def split(text: str) -> list[str]:
     """The separate asks in one line. A part needs three words to stand alone."""
     parts = [p.strip(" ,;") for p in _BREAK.split(text) if p and p.strip(" ,;")]

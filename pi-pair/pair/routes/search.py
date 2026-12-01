@@ -29,12 +29,14 @@ SEARCH_BUDGET_S = 4.0
 SEARCH_BODY_CAP = 4096
 
 
+def _is_pro(model: str) -> bool:
+    pro = str(mode_table().get("pro") or "")
+    return bool(pro) and str(model or "") == pro
+
+
 def _source_cap(model: str) -> int:
     """Flash reads fewer pages. Pro keeps the wider set."""
-    pro = str(mode_table().get("pro") or "")
-    if pro and str(model or "") == pro:
-        return PRO_SOURCE_CAP
-    return FLASH_SOURCE_CAP
+    return PRO_SOURCE_CAP if _is_pro(model) else FLASH_SOURCE_CAP
 
 
 def _join_cancel(thread, timeout: float | None, cancel=None) -> None:
@@ -131,7 +133,7 @@ def _with_search(
             row["date"] = date[:40]
         sources.append(row)
     full = str(found.get("context") or "").strip()
-    limit = search_note_limit()
+    limit = search_note_limit(pro=_is_pro(model))
     shown = page_notes(search_result_text(full, len(full)), limit) if limit > 0 else ""
     note = {"status": status, "sources": sources, "context": full}
     answer = str(found.get("answer") or "").strip()
@@ -139,6 +141,12 @@ def _with_search(
         note["answer"] = answer
     if status == "ok" and shown:
         note["prompt_note"] = shown
+    note["trace"] = {
+        **(found.get("trace") or {}),
+        "status": status,
+        "note_chars": len(shown),
+        "sources": len(sources),
+    }
     _join_cancel(warm, 40, cancel)
     return messages, note
 
@@ -222,7 +230,13 @@ class SearchRoutes:
     def _timed_search(self, *args, job=None, **kwargs):
         started = time.perf_counter()
         try:
-            return _with_search(*args, job=job, sources=self._sources, **kwargs)
+            messages, note = _with_search(
+                *args, job=job, sources=self._sources, **kwargs
+            )
+            self._trace = (
+                dict(note.get("trace") or {}) if isinstance(note, dict) else {}
+            )
+            return messages, note
         finally:
             origin = job["started"] if isinstance(job, dict) else started
             self._search_ms = int((time.perf_counter() - origin) * 1000)

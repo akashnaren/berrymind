@@ -44,6 +44,7 @@ from pair.turn.shape import (
     SMALLTALK_TEMPERATURE,
     explanation_limit,
     grounded_messages,
+    prompt_tokens,
     shape_messages,
     smalltalk_messages,
     structure_hint,
@@ -200,6 +201,9 @@ class ChatRoutes:
         self._ttft_ms = 0
         self._queue_t0 = None
         self._smalltalk = False
+        self._path = ""
+        self._trace: dict = {}
+        self._prompt_tokens = 0
 
     def _arm_search(self, decision, mesh: bool) -> bool:
         """Search a fresh fact or an explicit ask. Chat stays local."""
@@ -212,6 +216,13 @@ class ChatRoutes:
 
     def _shape(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
         """The prompt the model sees. Small talk gets only its own line."""
+        shaped = self._shaped(
+            rows, prompt, knobs, effort, search_note, hints, facts, summary
+        )
+        self._prompt_tokens = prompt_tokens(shaped)
+        return shaped
+
+    def _shaped(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
         if self._smalltalk:
             return smalltalk_messages(prompt)
         if self._searched:
@@ -233,6 +244,11 @@ class ChatRoutes:
     def _stamp_decide(self, payload: dict) -> None:
         if self._public():
             return
+        payload["pi_trace"] = {
+            "path": self._path or self._decide_label or "model",
+            **self._trace,
+            "prompt_tokens": 0 if self._path else self._prompt_tokens,
+        }
         source = getattr(self, "_decide_source", "") or ""
         label = getattr(self, "_decide_label", "") or ""
         if not source or not label:
@@ -519,9 +535,11 @@ class ChatRoutes:
         if who or decision.local:
             grounded = who or decision.local
             do_search = False
+            self._path = "local"
         elif decision.chart and do_search:
             grounded = chart_reply(prompt, decision.chart)
             do_search = False
+            self._path = "chart"
         elif decision.intent == CHAT and not do_search:
             # Small talk: a direct short reply. No search, facts, or history.
             self._smalltalk = True

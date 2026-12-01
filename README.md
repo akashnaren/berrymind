@@ -48,6 +48,8 @@ A chart request with its own numbers (`chart snacks: chips 3, pretzels 5`, `40% 
 
 A line with several separate asks (`pair/turn/clauses.py`) is answered one ask at a time and merged; an ask that refers back with a pronoun stays with the clause before it. Page text that gives the assistant orders is dropped before the model sees it, and two sites that state different figures are reported as a disagreement. A failed search gives a memory answer marked as lower confidence, a failed provider falls back to web search, an image that fails leaves the row without it, and a slow lookup returns what it has.
 
+Pages are never pasted whole. Each fetched page is cut into sentences, every sentence is scored against the question with BM25 (`pair/search/passages.py`), and the best ones that fit the mode's note budget (`search_note_chars` for Flash, `pro_search_note_chars` for Pro) reach the model, near-duplicates once; the same page under two URLs, or the same text on two sites, is read once. When the history must shrink, the question and notes stay and the oldest turns go first. A fast provider that answers on its own (weather, quotes, units) returns before the web search starts, and finished lookups, chart results and image-row lookups are reused from one small TTL cache. Every internal response carries `pi_trace`: the path taken, providers called, results and passages kept, note characters and prompt tokens.
+
 `scripts/qa/hardening_eval.py` runs the adversarial set (`hardening_cases.py`, plus the held-out `hardening_held.py`) against a live server with faults injected by `scripts/qa/faults.py`.
 
 ## Try it

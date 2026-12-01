@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from pair.search import cards, providers, units
+from pair.search import cards, lookup, providers, units
 from pair.search.answer import entries
 from pair.search.providers import Provider
 
@@ -47,6 +47,7 @@ class Entries(unittest.TestCase):
 
 class ListCards(unittest.TestCase):
     def use(self, images):
+        lookup._WEB_CACHE.clear()
         patch = mock.patch.object(providers, "REGISTRY", (_lookup(images),))
         patch.start()
         self.addCleanup(patch.stop)

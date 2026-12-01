@@ -312,8 +312,11 @@ NO_RESULTS_RULE = (
 def strip_echo(reply: str) -> str:
     """A reply without sentences the model copied from the rules above."""
     rules = f"{GROUNDED_RULE} {NO_RESULTS_RULE}"
-    parts = re.split(r"(?<=[.!?])\s+", reply or "")
-    return " ".join(p for p in parts if len(p.split()) < 4 or p.strip() not in rules)
+    text = re.sub(r"(?im)^[-*\s]*page \d+\s*:?\s*$|\bpage \d+:\s*", "", reply or "")
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    return " ".join(
+        p for p in parts if len(p.split()) < 4 or p.strip() not in rules
+    ).strip()
 
 
 def fence_user_text(content: str, limit: int) -> str:
@@ -472,7 +475,7 @@ def _cap_grounded_note(text: str) -> str:
     index = text.find(GROUNDED_RULE)
     if index < 0:
         return text
-    limit = search_note_limit()
+    limit = max(search_note_limit(), search_note_limit(pro=True))
     head = text[:index].rstrip()
     rest = text[index:]
     flat = _flatten_clause(head, tail=True)
@@ -577,6 +580,11 @@ def _clip_text(text: str, keep: int) -> str:
 
 def _token_count(rows: list) -> int:
     return sum(estimate_tokens(str(row.get("content") or "")) for row in rows)
+
+
+def prompt_tokens(rows: list) -> int:
+    """Estimated tokens the model is sent."""
+    return _token_count(rows)
 
 
 def turns_for_memory(request, shaped=None) -> list:

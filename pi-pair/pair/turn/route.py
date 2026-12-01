@@ -4,15 +4,16 @@ The model labels the line with one word, from a few examples of each kind. A
 greeting or a question about the assistant is small talk. Arithmetic, or work
 on text the user supplied, is an edit. Anything else asks about the world and is
 searched, which is also the answer when a call fails or the word is not one of
-the two closed ones. After an earlier turn the first call writes the line as a
-standalone question, so "and Korea?" or "how tall is it" are labelled and searched
-for what they mean.
+the two closed ones. A short line, or one that points back with a pronoun, is first written as a
+standalone question after an earlier turn, so "and Korea?" or "how tall is it" are
+labelled and searched for what they mean. A line that stands alone skips that call.
 """
 
 from __future__ import annotations
 
 from pair.model.chat_once import chat_llamacpp, chat_ollama
 from pair.model.think import peel_think
+from pair.turn.clauses import leans
 
 CHAT = "chat"
 TASK = "task"
@@ -141,7 +142,7 @@ def route(peer, kind: str, model: str, line: str, before: str, answer: str):
     searches the line as written."""
     try:
         asked = line
-        if before:
+        if before and leans(line):
             turn = (
                 f"Earlier user message: {before}\nEarlier reply: {answer[:CONTEXT_CHARS]}\n"
                 f"Last user message: {line}"

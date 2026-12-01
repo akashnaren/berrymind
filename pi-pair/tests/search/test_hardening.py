@@ -85,6 +85,10 @@ class Sources(unittest.TestCase):
     def test_a_reply_does_not_repeat_the_rules(self):
         said = f"It is 12. {GROUNDED_RULE.split('. ')[0]}."
         self.assertEqual(strip_echo(said), "It is 12.")
+        self.assertEqual(strip_echo("- Page 2\n- Page 3"), "")
+        self.assertEqual(
+            strip_echo("Page 1: Lima is the capital."), "Lima is the capital."
+        )
 
     def test_two_sites_with_different_figures_are_reported_as_a_disagreement(self):
         def note(a, b):
