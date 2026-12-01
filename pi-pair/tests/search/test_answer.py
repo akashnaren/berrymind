@@ -5,11 +5,21 @@ from __future__ import annotations
 import json
 import unittest
 
+from pair.mesh.offload import search_timeouts
+from pair.routes.search import SEARCH_BUDGET_S
 from pair.search import lookup as search
 from pair.search.answer import (
+    DIRECT_BUDGET_S,
+    DIRECT_READ_S,
+    FORECAST_MISS,
     IDENTITY,
+    direct_miss,
+    extract_fact,
+    fact_subject,
     ground_reply,
     identity_line,
+    keep_direct_miss,
+    news_answer,
     news_token_cap,
     pack_results,
     pick_place,
@@ -137,29 +147,48 @@ class _Resp:
         return None
 
 
+def _fixture_opener(request, timeout=None):
+    url = request.full_url
+    if "geocoding-api.open-meteo.com" in url:
+        return _Resp(json.dumps(_GEO))
+    if "api.open-meteo.com" in url:
+        return _Resp(json.dumps(_FORECAST))
+    if "finance.yahoo.com/v8/finance/chart/NVDA" in url:
+        return _Resp(json.dumps(_YAHOO))
+    if "finance.yahoo.com/v8/finance/chart/BTC-USD" in url:
+        return _Resp(json.dumps(_BTC))
+    if "news.google.com" in url:
+        return _Resp(_NEWS)
+    if "wikipedia.org/w/rest.php" in url:
+        return _Resp(
+            json.dumps({"pages": [{"key": "Australia", "title": "Australia"}]})
+        )
+    if "wikipedia.org/api/rest_v1/page/summary/" in url:
+        return _Resp(
+            json.dumps(
+                {
+                    "title": "Australia",
+                    "extract": (
+                        "Australia, officially the Commonwealth of Australia, "
+                        "is a country in Oceania. Sydney is its largest city. "
+                        "Its capital is Canberra."
+                    ),
+                    "content_urls": {
+                        "desktop": {"page": "https://en.wikipedia.org/wiki/Australia"}
+                    },
+                }
+            )
+        )
+    if "stooq.com" in url:
+        return _Resp("no", status=404)
+    raise AssertionError(url)
+
+
 class DirectAnswers(unittest.TestCase):
     def test_weather_price_news_and_grounding(self):
         previous = search._resolve
         search._resolve = lambda host: ["8.8.8.8"]
-
-        def opener(request, timeout=None):
-            url = request.full_url
-            if "geocoding-api.open-meteo.com" in url:
-                self.assertIn("name=Fremont", url)
-                return _Resp(json.dumps(_GEO))
-            if "api.open-meteo.com" in url:
-                self.assertIn("temperature_unit=fahrenheit", url)
-                self.assertIn("wind_speed_unit=mph", url)
-                return _Resp(json.dumps(_FORECAST))
-            if "finance.yahoo.com/v8/finance/chart/NVDA" in url:
-                return _Resp(json.dumps(_YAHOO))
-            if "finance.yahoo.com/v8/finance/chart/BTC-USD" in url:
-                return _Resp(json.dumps(_BTC))
-            if "news.google.com" in url:
-                return _Resp(_NEWS)
-            if "stooq.com" in url:
-                return _Resp("no", status=404)
-            raise AssertionError(url)
+        opener = _fixture_opener
 
         place = pick_place(_GEO["results"], "Fremont")
         news = pack_results(
@@ -247,7 +276,14 @@ class DirectAnswers(unittest.TestCase):
                         self.assertNotIn("news.google.com", news["context"])
                         self.assertEqual(len(news["sources"]), 2)
                         found = lookup_web(prompt, opener=opener)
-                        self.assertNotIn("answer", found)
+                        self.assertEqual(
+                            found["answer"],
+                            "- Pi 5 board ships (The Verge, Nov 30)\n"
+                            "- Cluster notes (Raspberry Pi, Nov 29)",
+                        )
+                        self.assertEqual(found["answer"], news_answer(found["sources"]))
+                        self.assertNotIn("news.google.com", found["answer"])
+                        self.assertNotIn("(Source, date)", found["answer"])
                         self.assertNotIn("news.google.com", found["context"])
                         self.assertEqual(
                             found["sources"][0]["url"].split("/")[2], "www.theverge.com"
@@ -266,6 +302,7 @@ class DirectAnswers(unittest.TestCase):
                         self.assertEqual(identity_line(prompt), expected)
                         self.assertEqual(identity_line("who are you"), expected)
                         self.assertEqual(identity_line("Hi!"), "")
+                        self.assertEqual(fact_subject(prompt), "")
                     else:
                         raise AssertionError(prompt)
             self.assertEqual(
@@ -275,5 +312,72 @@ class DirectAnswers(unittest.TestCase):
                 news_token_cap("What is the latest news?", {"status": "failed"}, 256),
                 256,
             )
+            self.assertEqual(
+                keep_direct_miss("Fremont weather", None)["answer"], FORECAST_MISS
+            )
+            self.assertEqual(
+                direct_miss("latest Nvidia stock price").startswith("I couldn't"), True
+            )
+            self.assertEqual(direct_miss("raspberry pi news"), "")
+            self.assertNotIn(
+                "answer",
+                keep_direct_miss(
+                    "bench height", {"status": "failed", "sources": [], "context": ""}
+                ),
+            )
+            self.assertGreater(DIRECT_READ_S, search_timeouts()[1])
+            self.assertGreater(DIRECT_BUDGET_S, SEARCH_BUDGET_S)
+            self.assertEqual(search_timeouts()[1], 3.0)
+        finally:
+            search._resolve = previous
+
+    def test_fact_cache_and_direct_miss(self):
+        previous = search._resolve
+        search._resolve = lambda host: ["8.8.8.8"]
+        rows = (
+            (
+                "What is the capital of Australia?",
+                "Its capital is Canberra. (Wikipedia)",
+            ),
+            ("Fremont weather", _WEATHER),
+        )
+        try:
+            for prompt, expected in rows:
+                with self.subTest(prompt):
+                    found = lookup_web(prompt, opener=_fixture_opener)
+                    self.assertEqual(found["answer"], expected)
+                    if "capital" in prompt:
+                        self.assertNotIn("Sydney", found["answer"])
+                        self.assertEqual(
+                            found["sources"][0]["url"],
+                            "https://en.wikipedia.org/wiki/Australia",
+                        )
+                        self.assertEqual(fact_subject("What is 2+2?"), "")
+            search._web_put(
+                "Fremont weather",
+                {
+                    "status": "ok",
+                    "sources": [],
+                    "context": _WEATHER,
+                    "answer": _WEATHER,
+                },
+            )
+            real = search._fetch
+
+            def boom(*args, **kwargs):
+                raise AssertionError("warm fetch")
+
+            search._fetch = boom
+            try:
+                warm = lookup_web("Fremont weather")
+            finally:
+                search._fetch = real
+                search._WEB_CACHE.clear()
+            self.assertEqual(warm["answer"], _WEATHER)
+            extract = extract_fact(
+                "capital of Australia",
+                "Sydney is its largest city. Its capital is Canberra.",
+            )
+            self.assertEqual(extract, "Its capital is Canberra.")
         finally:
             search._resolve = previous

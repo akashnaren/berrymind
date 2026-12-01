@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from pair.search.answer import fact_subject
 from pair.turn.search_ask import explicit_search
 from pair.turn.shape import ATTACH_MARK, user_question
 
@@ -161,7 +162,7 @@ def decide(prompt: str, *, forced: bool = False, prior: bool = False) -> Decisio
     else:
         intent = OPEN
 
-    search = bool(asked or (forced and intent == FRESH))
+    search = bool(asked or (forced and intent == FRESH) or fact_subject(question))
     images = intent == TOOL
     canned = intent in {CHAT, KNOWLEDGE} and not prior and not attached
     return Decision(intent, search, images, canned)

@@ -22,6 +22,11 @@ IDENTITY = (
 )
 QUOTE_MISS = "I couldn't get a live quote right now."
 FORECAST_MISS = "I couldn't get the forecast right now."
+WIKI_MISS = "I couldn't look that up on Wikipedia right now."
+# One fetch is capped at 3s and the health host stops at 4s. The mesh read
+# and the chat join sit just above that so a cold forecast can return.
+DIRECT_READ_S = 5.0
+DIRECT_BUDGET_S = 5.5
 
 _WHO = re.compile(r"^(?:who|what) are you(?: anyway)?[?!.]*$", re.I)
 _WEATHER = re.compile(r"\b(?:weather|forecast)\b", re.I)
@@ -40,6 +45,12 @@ _QUOTE_WORD = re.compile(
     re.I,
 )
 _NEWS_WORD = re.compile(r"\b(?:news|headline|headlines)\b", re.I)
+_FACT_OF = re.compile(
+    r"^(?:what|who)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+?\s+of\s+\S.*?)\s*$",
+    re.I,
+)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+_STOP = frozenset({"the", "a", "an", "of", "is", "was", "are", "were"})
 _FACT = re.compile(
     r"\$\s?\d[\d,]*(?:\.\d+)?"
     r"|\d+\.\d+"
@@ -84,6 +95,53 @@ _NAMES = {
     "ethereum": ("ETH-USD", "eth.v"),
     "eth": ("ETH-USD", "eth.v"),
 }
+
+
+def news_query(text: str) -> bool:
+    return _NEWS_WORD.search(text or "") is not None
+
+
+def fact_subject(query: str) -> str:
+    """The 'X of Y' in a short what/who question. Empty for everything else."""
+    text = " ".join((query or "").split()).strip("?!.,;:\"'")
+    if not text or len(text) > 80 or news_query(text):
+        return ""
+    match = _FACT_OF.match(text)
+    if not match:
+        return ""
+    subject = " ".join(match.group(1).split()).strip("?!.,;:\"'")
+    if not subject or len(subject) > 60 or len(subject.split()) > 8:
+        return ""
+    return subject
+
+
+def needs_longer_lookup(query: str) -> bool:
+    """Weather and quotes do two fetches. News and chat stay on the 4s budget."""
+    return weather_place(query) is not None or quote_symbols(query) is not None
+
+
+def direct_miss(query: str) -> str:
+    if weather_place(query) is not None:
+        return FORECAST_MISS
+    if quote_symbols(query) is not None:
+        return QUOTE_MISS
+    return ""
+
+
+def keep_direct_miss(query: str, found) -> dict:
+    """A timed-out weather or quote lookup still shows its honest sentence."""
+    if not isinstance(found, dict):
+        found = {"status": "failed", "sources": [], "context": ""}
+    if str(found.get("answer") or "").strip():
+        return found
+    line = direct_miss(query)
+    if not line:
+        return found
+    copied = dict(found)
+    copied["answer"] = line
+    if copied.get("status") not in ("ok", "failed"):
+        copied["status"] = "failed"
+    return copied
 
 
 def identity_line(prompt: str) -> str:
@@ -389,6 +447,49 @@ def pack_results(results, limit: int) -> dict:
         sources.append(source)
         lines.append(note_line({**item, "title": title, "date": date}))
     return {"status": "ok", "sources": sources, "context": "\n".join(lines)}
+
+
+def news_answer(sources) -> str:
+    """Top headlines only. The model does not rewrite them."""
+    lines = []
+    for item in dedupe(sources, 3):
+        line = headline(item)
+        if line not in ("-", "- "):
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _words(text: str) -> list[str]:
+    return [
+        word
+        for word in re.findall(r"[a-z0-9]+", (text or "").lower())
+        if word not in _STOP and len(word) > 2
+    ]
+
+
+def extract_fact(subject: str, extract: str) -> str:
+    """One sentence from a Wikipedia extract that names the asked attribute."""
+    attribute, _, target = (subject or "").lower().partition(" of ")
+    attr_words = _words(attribute)
+    target_words = _words(target)
+    if not attr_words:
+        return ""
+    best = ""
+    best_key = (-1, -1, 0)
+    for index, sentence in enumerate(_SENTENCE.split(extract or "")):
+        text = " ".join(sentence.split())
+        if not text:
+            continue
+        low = text.lower()
+        attr_hit = sum(word in low for word in attr_words)
+        if attr_hit == 0:
+            continue
+        target_hit = sum(word in low for word in target_words)
+        key = (attr_hit + target_hit, attr_hit, -index)
+        if key > best_key:
+            best_key = key
+            best = text
+    return best
 
 
 def quote_miss(sources) -> str:

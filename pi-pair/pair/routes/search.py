@@ -11,6 +11,7 @@ from pair.model.chat_once import warm_in_flight
 from pair.model.knobs import search_note_limit
 from pair.model.modes import mode_table
 from pair.routes.base import safe_write
+from pair.search.answer import DIRECT_BUDGET_S, keep_direct_miss, needs_longer_lookup
 from pair.search.lookup import lookup_web
 from pair.turn.shape import search_result_text
 
@@ -48,7 +49,8 @@ def _begin_lookup(prompt: str, model: str) -> dict:
     cap = _source_cap(model)
     holder: dict = {}
     started = time.perf_counter()
-    deadline = time.monotonic() + SEARCH_BUDGET_S
+    budget = DIRECT_BUDGET_S if needs_longer_lookup(prompt) else SEARCH_BUDGET_S
+    deadline = time.monotonic() + budget
 
     def _lookup() -> None:
         try:
@@ -93,8 +95,7 @@ def _with_search(
     remain = max(0.0, float(job["deadline"]) - time.monotonic())
     _join_cancel(lookup, remain, cancel)
     found = holder.get("found") if not lookup.is_alive() else None
-    if not isinstance(found, dict):
-        found = {"status": "failed", "sources": [], "context": ""}
+    found = keep_direct_miss(prompt, found)
     status = found.get("status")
     if status not in ("ok", "failed"):
         status = "failed"
