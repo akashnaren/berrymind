@@ -21,7 +21,7 @@ from pair.routes.chat import (
 from pair.routes.memory import _memory_prompt
 from pair.routes.search import _searched, _source_count
 from pair.routes.status import _claim_wait, mode_fields
-from pair.search.answer import explains, ground_reply, limit_sentences, settle_search
+from pair.search.answer import explains, limit_sentences, settle_search
 from pair.turn.abilities import (
     JSON_RETRY,
     clean_reply,
@@ -269,7 +269,7 @@ class ReplyRoutes:
             context=getattr(self, "_local_context", ""),
             have_tools=_searched(search_note),
         )
-        content = ground_reply(content, search_note)
+        content = self._ground(content, search_note)
         cut = (getattr(self, "_usage", {}) or {}).get("done_reason") == "length"
         content = tidy_reply(mend_cut_tail(content, cut), prompt, self._smalltalk)
         if not str(content).strip():
@@ -449,7 +449,7 @@ class ReplyRoutes:
             safe_write(self, b"data: [DONE]\n\n", flush=True)
             return
         grounded, max_tokens = settle_search(
-            prompt, search_note, max_tokens, ready_answer
+            search_note, max_tokens, ready_answer, self._draft_text
         )
         answer_extra = dict(think_extra or {})
         if search_note:
@@ -764,7 +764,9 @@ class ReplyRoutes:
                     have_tools=_searched(search_note),
                 )
                 shown = tidy_reply(
-                    ground_reply(shown, search_note), prompt, self._smalltalk
+                    self._ground(shown, search_note),
+                    prompt,
+                    self._smalltalk,
                 )
                 visible = "\n".join(
                     line for line in streamed.splitlines() if line.strip()

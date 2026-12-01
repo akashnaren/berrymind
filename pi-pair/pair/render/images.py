@@ -548,10 +548,6 @@ def _resolve(fn, items: list, deadline: float) -> list:
 def _cards(payload: dict, opener) -> dict:
     question = _as_text(payload.get("question"), 500)
     answer = _as_text(payload.get("answer"), 4000)
-    from pair.turn.intent import CHAT, FOLLOW, decide
-
-    if decide(question, forced=False).intent in {CHAT, FOLLOW}:
-        return {"ok": True, "cards": []}
     sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
     deadline = time.monotonic() + max(0.05, float(JOB_BUDGET_S))
     found = candidates(question, answer, sources[:8])

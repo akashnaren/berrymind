@@ -7,6 +7,7 @@ from collections import deque
 
 from pair.core import runtime
 from pair.routes.base import safe_write
+from pair.search.cards import clean_rows
 
 _IMAGE_BODY_CAP = 8192
 _IMAGE_QUESTION_CAP = 500
@@ -109,19 +110,19 @@ def _post_image_tool(peer: dict, path: str, payload: dict) -> dict:
     return data
 
 
-def _image_forward(payload: dict) -> list:
-    """pi2, then pi3. No local lookup on pi4."""
+def _image_forward(payload: dict) -> dict:
+    """pi2, then pi3. No local lookup on pi4. {"cards": [...], "list": [...]}."""
     from pair.mesh.tools import Dispatcher, registry
 
     if "images" not in registry():
-        return []
+        return {}
     peers = {
         str(peer.get("name") or ""): peer
         for peer in runtime.PEERS
         if str(peer.get("name") or "") in ("pi2", "pi3")
     }
     if not peers:
-        return []
+        return {}
 
     def invoke(node: str, tool, body: dict) -> dict:
         from pair.mesh.tools import ToolError
@@ -136,17 +137,18 @@ def _image_forward(payload: dict) -> list:
             "images", payload
         )
     except Exception:
-        return []
-    rows = result.get("cards") if isinstance(result, dict) else None
-    return rows if isinstance(rows, list) else []
+        return {}
+    return result if isinstance(result, dict) else {}
 
 
 class ImageRoutes:
-    def _image_json(self, cards: list) -> None:
+    def _image_json(self, found: dict) -> None:
         from pair.render.images import sanitize_card
 
+        rows = clean_rows(found.get("list"))
         clean = []
-        for item in cards:
+        photos = found.get("cards")
+        for item in photos if isinstance(photos, list) and not rows else []:
             card = sanitize_card(item)
             if not card:
                 continue
@@ -155,7 +157,8 @@ class ImageRoutes:
             clean.append(card)
             if len(clean) >= 4:
                 break
-        body = json.dumps({"pi_images": clean}).encode()
+        body = {"pi_images": clean, **({"pi_list": rows} if rows else {})}
+        body = json.dumps(body).encode()
         self.send_response(200)
         self._cors()
         self.send_header("content-type", "application/json")
@@ -188,7 +191,7 @@ class ImageRoutes:
             return
         key = self._client_key() or "-"
         if not _image_admit(key):
-            self._image_json([])
+            self._image_json({})
             return
         try:
             found = _image_forward(
@@ -199,7 +202,7 @@ class ImageRoutes:
                 }
             )
         except Exception:
-            found = []
+            found = {}
         finally:
             _image_release(key)
         try:

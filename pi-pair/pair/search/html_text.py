@@ -6,12 +6,11 @@ This module only turns a response body into titles, links, and snippets.
 
 from __future__ import annotations
 
-import json
+import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
-from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
 _VOID = {
@@ -28,6 +27,8 @@ _VOID = {
     "wbr",
 }
 _SKIP = {"script", "style", "noscript"}
+_HEADS = {"h1", "h2", "h3", "h4"}
+_NUMBER = re.compile(r"^[\s\u00a0#]*\d{1,3}[.):]\s*")
 
 
 class _ResultParser(HTMLParser):
@@ -108,6 +109,53 @@ def plain_text(raw: str, cap: int) -> str:
     if "password" in head and ("sign in" in head or "log in" in head):
         return ""
     return text[:cap]
+
+
+class _HeadingParser(HTMLParser):
+    """Text of h1-h4 elements, in page order."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[str] = []
+        self._skip = 0
+        self._open = 0
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _SKIP:
+            self._skip += 1
+        elif tag in _HEADS and not self._skip:
+            self._open += 1
+
+    def handle_endtag(self, tag):
+        if tag in _SKIP and self._skip:
+            self._skip -= 1
+        elif tag in _HEADS and self._open:
+            self._open -= 1
+            if not self._open:
+                self.rows.append(" ".join("".join(self._buf).split()))
+                self._buf = []
+
+    def handle_data(self, data):
+        if self._open and not self._skip:
+            self._buf.append(data)
+
+
+def page_headings(raw: str, cap: int) -> str:
+    """The headings of a page joined by ' | ', up to `cap` characters.
+
+    A page that lists things names them in its headings, so they carry the
+    items that a search snippet only describes. Numbering is dropped.
+    """
+    parser = _HeadingParser()
+    parser.feed(raw)
+    found: list[str] = []
+    for row in parser.rows:
+        text = _NUMBER.sub("", row).strip(" \u00a0\"'\u201c\u201d:")
+        if 3 <= len(text) <= 70 and any(ch.isalpha() for ch in text):
+            if text not in found:
+                found.append(text)
+    return _clip(" | ".join(found), cap)
 
 
 def parse_result_page(
@@ -334,78 +382,6 @@ def parse_news_rss(
             day = _day(_node_text(fields.get("pubDate")))
             if day:
                 row["date"] = day
-            rows.append(row)
-        if len(rows) >= limit:
-            break
-    return rows
-
-
-def parse_wiki_search(
-    page: str,
-    limit: int,
-    unwrap,
-    title_cap: int,
-    snippet_cap: int,
-) -> list[dict]:
-    try:
-        data = json.loads(page or "{}")
-    except json.JSONDecodeError:
-        return []
-    pages = data.get("pages") if isinstance(data, dict) else None
-    if not isinstance(pages, list):
-        return []
-    rows = []
-    for item in pages:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or "")
-        key = str(item.get("key") or title).strip().replace(" ", "_")
-        if not key:
-            continue
-        excerpt = plain_text(
-            unescape(str(item.get("excerpt") or item.get("description") or "")),
-            snippet_cap,
-        )
-        url = "https://en.wikipedia.org/wiki/" + quote(key, safe="()_-:'.")
-        row = _keep(title, url, excerpt, unwrap, title_cap, snippet_cap)
-        if row:
-            rows.append(row)
-        if len(rows) >= limit:
-            break
-    return rows
-
-
-def parse_hn_search(
-    page: str,
-    limit: int,
-    unwrap,
-    title_cap: int,
-    snippet_cap: int,
-) -> list[dict]:
-    try:
-        data = json.loads(page or "{}")
-    except json.JSONDecodeError:
-        return []
-    hits = data.get("hits") if isinstance(data, dict) else None
-    if not isinstance(hits, list):
-        return []
-    rows = []
-    for item in hits:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or item.get("story_title") or "")
-        url = str(item.get("url") or "")
-        if not url:
-            ident = str(item.get("objectID") or "").strip()
-            if ident:
-                url = "https://news.ycombinator.com/item?id=" + quote(ident, safe="")
-        snippet = _with_date(
-            str(item.get("created_at") or ""),
-            str(item.get("story_text") or ""),
-            snippet_cap,
-        )
-        row = _keep(title, url, snippet, unwrap, title_cap, snippet_cap)
-        if row:
             rows.append(row)
         if len(rows) >= limit:
             break

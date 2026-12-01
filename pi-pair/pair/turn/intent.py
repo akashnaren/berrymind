@@ -1,82 +1,27 @@
-"""One decision for a turn. No model call and no embed hop.
+"""One decision for a turn: does it ask about the world.
 
-Frontier tool routers let the model choose (`tool_choice=auto`) or embed the
-line and compare it with labeled routes. Both cost a model pass. This is the
-rule list instead: what the line asks (see `search.plan`), then a short
-deterministic classification. Chat and small talk finish without search.
+With Search on, a turn is searched unless it is a closed local task. Calculation
+and charts are closed by construction (the line parses). Everything else is
+sorted by one cheap model call (`turn.route`): greetings and questions about the
+assistant, and work on the user's own text, stay local; the rest is searched,
+and so is any turn the call cannot sort. The call also writes a follow-up as a
+standalone question. Callers with no model pass no `route` and get no search.
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
-from pair.search.plan import Plan, understand
-from pair.turn.search_ask import explicit_search
+from pair.turn import calc, chart
+from pair.turn.clauses import split
+from pair.turn.route import CHAT as ROUTE_CHAT
+from pair.turn.route import WORLD
 from pair.turn.shape import ATTACH_MARK, user_question
 
 CHAT = "chat"
-KNOWLEDGE = "knowledge"
-FRESH = "fresh"
 TOOL = "tool"
 FOLLOW = "followup"
-OPEN = "open"
-
-_FOLLOW = (
-    "make it shorter",
-    "make it longer",
-    "try again",
-    "continue",
-    "more detail",
-)
-
-_SMALL = (
-    r"(?:hi|hello|hey|hiya|howdy|yo|sup|good\s+(?:morning|afternoon|evening|night)"
-    r"|what'?s\s+up|how\s+are\s+you(?:\s+(?:doing|today))*|how'?s\s+it\s+going"
-    r"|ok(?:ay)?|cool|nice|great|got\s+it|i\s+see|there|again"
-    r"|thanks?(?:\s+(?:a\s+lot|so\s+much|again))?|thank\s+you(?:\s+(?:so|very)\s+much)?"
-    r"|thx|ty|bye|goodbye|see\s+you(?:\s+later)?|who\s+are\s+you|what\s+are\s+you)"
-)
-# Whole line only. A greeting with a real question after it is not small talk.
-_SMALLTALK = re.compile(rf"^{_SMALL}(?:[\s,]+{_SMALL})*$")
-
-_LIVE_WORDS = frozenset(
-    {
-        "latest",
-        "news",
-        "today",
-        "tonight",
-        "yesterday",
-        "weather",
-        "forecast",
-        "price",
-        "prices",
-        "stock",
-        "stocks",
-        "score",
-        "scores",
-    }
-)
-_PICTURE_WORDS = frozenset(
-    {"ocr", "image", "images", "picture", "pictures", "photo", "photos", "screenshot"}
-)
-_READ_WORDS = frozenset({"read", "say", "says", "text", "ocr"})
-_KNOWLEDGE_HEADS = (
-    "what is",
-    "what's",
-    "who is",
-    "explain",
-    "define",
-    "describe",
-    "how does",
-    "why is",
-    "why do",
-    "tell me about",
-)
-
-
-def _fold(text: str) -> str:
-    return " ".join((text or "").strip().lower().split()).strip("?!.,;:\"'")
+ASK = "ask"
 
 
 @dataclass(frozen=True)
@@ -84,40 +29,40 @@ class Decision:
     intent: str
     search: bool
     images: bool
-    plan: Plan
+    local: str = ""
+    query: str = ""
+    chart: str = ""  # a chart request whose numbers have to be looked up
     mode: str = "flash"
 
 
 def decide(
-    prompt: str, *, forced: bool = False, prior: bool = False, before: str = ""
+    prompt: str,
+    *,
+    forced: bool = False,
+    prior: bool = False,
+    before: str = "",
+    answer: str = "",
+    route=None,
 ) -> Decision:
-    """Classify one line. `forced` is the Search control. It does not search chat.
+    """Classify one line. `forced` is the Search control: off never searches.
 
-    `before` is the previous user line of this chat, for a follow-up like
-    "and Germany?". The plan carries the resolved line.
+    `route(line, before, answer) -> (label, question)` sorts the line. `before`
+    is the previous user line of this chat and `answer` the reply to it.
     """
     raw = prompt or ""
-    plan = understand(user_question(raw), before)
-    question = _fold(plan.query)
-    bag = {word.strip("?!.,;:\"'") for word in question.split()}
-    asked = explicit_search(raw)
-
-    if ATTACH_MARK in raw or (bag & _PICTURE_WORDS and bag & _READ_WORDS):
-        intent = TOOL
-    elif _SMALLTALK.match(question):
-        intent = CHAT
-    elif (prior and question in {"shorter", "longer"}) or any(
-        question == row or question.startswith(row + " ") for row in _FOLLOW
-    ):
-        intent = FOLLOW
-    elif asked or bag & _LIVE_WORDS or plan.kind in ("weather", "quote", "news"):
-        intent = FRESH
-    elif question.startswith(_KNOWLEDGE_HEADS):
-        intent = KNOWLEDGE
-    else:
-        intent = OPEN
-
-    ground = plan.kind in ("capital", "fact") or (
-        forced and (intent == FRESH or plan.kind == "topic")
-    )
-    return Decision(intent, bool(asked or ground), intent == TOOL, plan)
+    line = user_question(raw)
+    local = (calc.answer(line) if len(split(line)) == 1 else "") or chart.reply(line)
+    if ATTACH_MARK in raw:
+        return Decision(TOOL, False, True, query=line)
+    if local:
+        return Decision(ASK, False, False, local, line)
+    if forced and (what := chart.subject(line)):
+        return Decision(ASK, True, False, query=what, chart=what)
+    if route is None:
+        return Decision(ASK, forced, False, query=line)
+    label, question = route(line, before, answer)
+    if label == ROUTE_CHAT:
+        return Decision(CHAT, False, False, query=line)
+    if label != WORLD:
+        return Decision(FOLLOW if prior else ASK, False, False, query=line)
+    return Decision(ASK, forced, False, query=question)

@@ -11,8 +11,10 @@ from urllib.parse import urlparse
 from pair.core import runtime
 from pair.core.config import ROOT
 from pair.flywheel.miss_queue import node_role
-from pair.search.answer import DIRECT_READ_S, direct_miss, needs_longer_lookup
-from pair.search.lookup import lookup_web
+from pair.search.answer import DIRECT_READ_S
+from pair.search.lookup import TOTAL_BUDGET
+from pair.search.providers import budget, miss
+from pair.search.retrieve import lookup_web
 
 MESH_PATH = ROOT / "configs" / "runtime" / "mesh_roles.json"
 DEFAULT_DATASET = "akashnaren/pi-mesh-labels"
@@ -140,7 +142,7 @@ def _http_post(
         conn.close()
 
 
-def lookup_remote(query: str) -> dict | None:
+def lookup_remote(query: str, sources=()) -> dict | None:
     """POST /v1/search on pi2. None means pi4 should look locally."""
     peer = search_peer()
     if not peer:
@@ -155,10 +157,12 @@ def lookup_remote(query: str) -> dict | None:
         return None
     url = f"http://{peer['host']}:{port}/v1/search"
     connect_s, read_s = search_timeouts()
-    if needs_longer_lookup(text):
+    if budget(text, sources) > TOTAL_BUDGET:
         read_s = max(read_s, DIRECT_READ_S)
     try:
-        status, raw = _http_post(url, {"q": text}, connect_s, read_s)
+        status, raw = _http_post(
+            url, {"q": text, "sources": list(sources)}, connect_s, read_s
+        )
     except Exception:
         return None
     if status != 200:
@@ -172,6 +176,7 @@ def lookup_for_brain(
     local=None,
     limit: int | None = None,
     deadline: float | None = None,
+    sources=(),
 ) -> dict:
     """pi4 chat search. Remote pi2 first, then the local lookup if pi2 is down.
 
@@ -180,19 +185,19 @@ def lookup_for_brain(
     """
     local_fn = local or lookup_web
     if remote_search_enabled():
-        found = lookup_remote(query)
+        found = lookup_remote(query, sources)
         if found is not None:
             copied = dict(found)
             copied["via"] = "pi2"
             return copied
     if deadline is not None and deadline - time.monotonic() < 1.5:
         failed = {"status": "failed", "sources": [], "context": "", "via": "budget"}
-        line = direct_miss(query)
+        line = miss(query, sources)
         if line:
             failed["answer"] = line
         return failed
-    if limit is not None and local_fn is lookup_web:
-        result = local_fn(query, limit=limit)
+    if local_fn is lookup_web:
+        result = local_fn(query, limit=limit, sources=sources)
     else:
         result = local_fn(query)
     if isinstance(result, dict):

@@ -404,7 +404,7 @@ class SearchRoute(unittest.TestCase):
     def test_health_serves_search_and_does_not_decode(self):
         calls = []
 
-        def fake(query, opener=None):
+        def fake(query, opener=None, sources=()):
             calls.append(query)
             return {
                 "status": "ok",
@@ -442,7 +442,7 @@ class SearchRoute(unittest.TestCase):
     def test_search_rejects_a_body_over_4kb(self):
         calls = []
 
-        def fake(query, opener=None):
+        def fake(query, opener=None, sources=()):
             calls.append(query)
             return {"status": "ok", "sources": [], "context": ""}
 

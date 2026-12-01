@@ -11,9 +11,17 @@ from pair.model.chat_once import warm_in_flight
 from pair.model.knobs import search_note_limit
 from pair.model.modes import mode_table
 from pair.routes.base import safe_write
-from pair.search.answer import DIRECT_BUDGET_S, keep_direct_miss, needs_longer_lookup
-from pair.search.lookup import lookup_web
-from pair.turn.shape import search_result_text
+from pair.search.answer import (
+    DIRECT_BUDGET_S,
+    NO_FACT,
+    conflict,
+    from_memory,
+    ground_reply,
+)
+from pair.search.providers import budget, keep_miss
+from pair.search.retrieve import lookup_web
+from pair.turn.route import ask
+from pair.turn.shape import page_notes, search_result_text, strip_echo
 
 FLASH_SOURCE_CAP = 3
 PRO_SOURCE_CAP = 8
@@ -21,12 +29,14 @@ SEARCH_BUDGET_S = 4.0
 SEARCH_BODY_CAP = 4096
 
 
+def _is_pro(model: str) -> bool:
+    pro = str(mode_table().get("pro") or "")
+    return bool(pro) and str(model or "") == pro
+
+
 def _source_cap(model: str) -> int:
     """Flash reads fewer pages. Pro keeps the wider set."""
-    pro = str(mode_table().get("pro") or "")
-    if pro and str(model or "") == pro:
-        return PRO_SOURCE_CAP
-    return FLASH_SOURCE_CAP
+    return PRO_SOURCE_CAP if _is_pro(model) else FLASH_SOURCE_CAP
 
 
 def _join_cancel(thread, timeout: float | None, cancel=None) -> None:
@@ -44,18 +54,22 @@ def _join_cancel(thread, timeout: float | None, cancel=None) -> None:
         thread.join(0.25)
 
 
-def _begin_lookup(prompt: str, model: str) -> dict:
+def _begin_lookup(prompt: str, model: str, sources=()) -> dict:
     """Start the lookup before the decode slot, so it overlaps the queue wait."""
     cap = _source_cap(model)
     holder: dict = {}
     started = time.perf_counter()
-    budget = DIRECT_BUDGET_S if needs_longer_lookup(prompt) else SEARCH_BUDGET_S
-    deadline = time.monotonic() + budget
+    long = budget(prompt, sources) > SEARCH_BUDGET_S
+    deadline = time.monotonic() + (DIRECT_BUDGET_S if long else SEARCH_BUDGET_S)
 
     def _lookup() -> None:
         try:
             holder["found"] = lookup_for_brain(
-                prompt, local=lookup_web, limit=cap, deadline=deadline
+                prompt,
+                local=lookup_web,
+                limit=cap,
+                deadline=deadline,
+                sources=sources,
             )
         except Exception:
             holder["found"] = None
@@ -77,6 +91,7 @@ def _with_search(
     model: str = "",
     cancel=None,
     job: dict | None = None,
+    sources=(),
 ):
     """On pi4, attach public notes when a lookup already ran. Failures stay local.
 
@@ -88,14 +103,14 @@ def _with_search(
         _join_cancel(warm, 40, cancel)
         return messages, None
     if job is None:
-        job = _begin_lookup(prompt, model)
+        job = _begin_lookup(prompt, model, sources)
     lookup = job["thread"]
     holder = job["holder"]
     cap = int(job["cap"])
     remain = max(0.0, float(job["deadline"]) - time.monotonic())
     _join_cancel(lookup, remain, cancel)
     found = holder.get("found") if not lookup.is_alive() else None
-    found = keep_direct_miss(prompt, found)
+    found = keep_miss(prompt, found, sources)
     status = found.get("status")
     if status not in ("ok", "failed"):
         status = "failed"
@@ -118,13 +133,20 @@ def _with_search(
             row["date"] = date[:40]
         sources.append(row)
     full = str(found.get("context") or "").strip()
-    shown = search_result_text(full, search_note_limit())
+    limit = search_note_limit(pro=_is_pro(model))
+    shown = page_notes(search_result_text(full, len(full)), limit) if limit > 0 else ""
     note = {"status": status, "sources": sources, "context": full}
     answer = str(found.get("answer") or "").strip()
     if answer:
         note["answer"] = answer
     if status == "ok" and shown:
         note["prompt_note"] = shown
+    note["trace"] = {
+        **(found.get("trace") or {}),
+        "status": status,
+        "note_chars": len(shown),
+        "sources": len(sources),
+    }
     _join_cancel(warm, 40, cancel)
     return messages, note
 
@@ -154,11 +176,67 @@ def _source_url(url: str) -> str:
     return text
 
 
+DRAFT_PREDICT = 80
+DRAFT_WAIT_S = 20.0
+DRAFT_TEMPERATURE = 0.3
+DRAFT_RULE = (
+    "Answer in one or two short sentences from what you know. If you are not sure, "
+    "say so. Do not guess a name, a number, or a date."
+)
+
+
 class SearchRoutes:
+    def _begin_draft(self, peer, kind: str, model: str, question: str) -> None:
+        """The model's own answer from memory, written while the search runs."""
+        box = self._draft = {"text": ""}
+        rows = [
+            {"role": "system", "content": DRAFT_RULE},
+            {"role": "user", "content": question},
+        ]
+
+        def write() -> None:
+            try:
+                box["text"] = ask(
+                    peer, kind, model, rows, DRAFT_PREDICT, DRAFT_TEMPERATURE
+                )
+            except Exception:
+                pass
+
+        box["thread"] = threading.Thread(target=write, name="draft", daemon=True)
+        box["thread"].start()
+
+    def _ground(self, reply: str, note) -> str:
+        """The reply the sources support. Nothing they support is the draft."""
+        grounded = ground_reply(strip_echo(reply), note)
+        if grounded != NO_FACT and (
+            split := conflict(getattr(self, "_search_query", ""), note)
+        ):
+            return split
+        draft = self._draft_text()
+        return (
+            from_memory(draft)
+            if grounded == NO_FACT and draft is not None
+            else grounded
+        )
+
+    def _draft_text(self) -> str | None:
+        """The draft, or None when this turn wrote none."""
+        box = getattr(self, "_draft", None)
+        if not box:
+            return None
+        box["thread"].join(DRAFT_WAIT_S)
+        return box["text"]
+
     def _timed_search(self, *args, job=None, **kwargs):
         started = time.perf_counter()
         try:
-            return _with_search(*args, job=job, **kwargs)
+            messages, note = _with_search(
+                *args, job=job, sources=self._sources, **kwargs
+            )
+            self._trace = (
+                dict(note.get("trace") or {}) if isinstance(note, dict) else {}
+            )
+            return messages, note
         finally:
             origin = job["started"] if isinstance(job, dict) else started
             self._search_ms = int((time.perf_counter() - origin) * 1000)
@@ -177,7 +255,8 @@ class SearchRoutes:
         if row is None:
             return
         query = str(row.get("q") or row.get("query") or "")
-        found = lookup_web(query) if isinstance(query, str) else {}
+        wanted = row.get("sources")
+        found = lookup_web(query, sources=wanted if isinstance(wanted, list) else ())
         if not isinstance(found, dict):
             found = {}
         payload = {
