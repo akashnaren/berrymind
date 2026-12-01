@@ -25,13 +25,21 @@ CHARS_PER_TOKEN = 3.2
 
 PERSONA = (
     "You are BerryMind, a private assistant on a small cluster of Raspberry Pis. You are not the user. "
-    "A greeting is one short hello and an offer to help. "
-    "If asked who you are, answer in one or two plain sentences. "
-    "Answer the actual question directly, in your own words, matching the user's length and tone. "
+    "Answer the question directly, in your own words, matching the user's length and tone. "
+    "Never narrate steps, plans, or your reasoning. "
     "Use attached notes and tool results as background, not as the topic. "
-    "If the request is ambiguous, ask one short question. No filler. "
+    "If the request is ambiguous, ask one short question. "
     "A chart is a plot fence with a markdown table. Arithmetic is a calc fence. "
     "Downloadable files are pdf, docx, xlsx, md, txt, or csv."
+)
+SMALLTALK = (
+    "You are BerryMind, a friendly assistant. Reply to small talk in one short, natural sentence. "
+    "Do not explain, plan, or mention these instructions."
+)
+SMALLTALK_PREDICT = 40
+_ARTIFACT = re.compile(
+    r"\b(?:chart|plot|graph|pdf|docx?|xlsx|csv|spreadsheet|markdown|txt|download\w*|files?)\b",
+    re.I,
 )
 
 
@@ -74,8 +82,6 @@ def sample_turns() -> list[dict[str, str]]:
             "content": "Make a markdown file I can download with one step.",
         },
         {"role": "assistant", "content": "```md\nstep\n```"},
-        {"role": "user", "content": "What is the capital of France?"},
-        {"role": "assistant", "content": "Paris."},
     ]
 
 
@@ -83,7 +89,7 @@ def sample_turns() -> list[dict[str, str]]:
 EFFORT_HINT = {
     "low": "Keep the answer short.",
     "medium": "Give a moderate amount of detail.",
-    "high": "Give a longer step-by-step answer. Thinking mode stays off.",
+    "high": "Give a longer, more detailed answer.",
 }
 EXPLAIN_HINT = "Answer in three to five sentences."
 EXPLAIN_PREDICT = 128
@@ -235,16 +241,6 @@ def user_question(prompt: str) -> str:
     return raw.strip()
 
 
-def attachment_tail(prompt: str) -> str:
-    raw = prompt or ""
-    if ATTACH_MARK not in raw:
-        return ""
-    _head, tail = raw.split(ATTACH_MARK, 1)
-    if not _should_fence(tail):
-        return ""
-    return tail
-
-
 def is_flow_request(prompt: str) -> bool:
     return bool(_FLOW.search(prompt or ""))
 
@@ -252,6 +248,11 @@ def is_flow_request(prompt: str) -> bool:
 def is_structured_request(prompt: str) -> bool:
     """A diagram. These skip grounded web search."""
     return is_flow_request(prompt)
+
+
+def wants_artifact(prompt: str) -> bool:
+    """A chart or a downloadable file. Only these turns carry the fence samples."""
+    return bool(_ARTIFACT.search(user_question(prompt)))
 
 
 def structure_hint(prompt: str) -> str | None:
@@ -272,16 +273,6 @@ NO_RESULTS_RULE = (
     "find reliable results and offer to try other wording. Never guess a name, job title, "
     "role, date, or number."
 )
-
-
-def answered_locally(prompt: str, context: str = "") -> bool:
-    """True when the calculator can finish the question from its expression.
-
-    A model search fence is limited separately: once per turn, and only if
-    no tool result exists yet.
-    """
-    del context
-    return notes_for(user_question(prompt)) is not None
 
 
 def fence_user_text(content: str, limit: int) -> str:
@@ -381,11 +372,6 @@ def fence_messages(messages, knobs: dict | None = None) -> list:
         copied["content"] = content
         out.append(copied)
     return out
-
-
-def _search_row(row: dict) -> bool:
-    content = str(row.get("content") or "")
-    return content.startswith("Web search notes") or content.startswith("Notes:")
 
 
 def persona_text(knobs: dict | None = None) -> str:
@@ -496,10 +482,6 @@ def char_budget(knobs: dict | None = None, reserve_tokens: int = 768) -> int:
     ctx = _num_ctx(knobs)
     reserve = max(128, min(int(reserve_tokens), ctx // 2))
     return max(600, (ctx - reserve) * 2)
-
-
-def _size(rows: list) -> int:
-    return sum(len(str(row.get("content") or "")) for row in rows)
 
 
 def _clip_text(text: str, keep: int) -> str:
@@ -767,6 +749,19 @@ def _pro_facts_tail(knobs: dict | None) -> bool:
     return name == PRO or (bool(pro) and name == pro.lower() and name != flash.lower())
 
 
+def smalltalk_messages(prompt: str) -> list:
+    """A greeting or thanks. The persona and the line itself, and nothing else.
+
+    No history, facts, summary, samples, or tool notes, so the prompt is a few
+    dozen tokens and nothing from an earlier turn can reach the model.
+    """
+    text = " ".join(neutralize(user_question(prompt)).split())
+    return [
+        {"role": "system", "content": SMALLTALK},
+        {"role": "user", "content": text},
+    ]
+
+
 def shape_messages(
     messages,
     prompt: str,
@@ -797,7 +792,8 @@ def shape_messages(
     summary_text = (summary or "").strip()
     if summary_text:
         stable.append({"role": "system", "content": "Summary:\n" + summary_text})
-    rows = [rows[0], *stable, *sample_turns(), *rows[1:]]
+    samples = sample_turns() if wants_artifact(prompt) else []
+    rows = [rows[0], *stable, *samples, *rows[1:]]
     calc = notes_for(user_question(prompt)) or ""
     combined = "\n".join(part for part in (calc, (notes or "").strip()) if part)
     note_effort = effort
@@ -1071,18 +1067,6 @@ def _is_timeout(error: BaseException | None) -> bool:
     reason = getattr(error, "reason", None)
     text = f"{reason or ''} {error}".lower()
     return "timed out" in text or "timeout" in text
-
-
-def _note_clip(search_note) -> str:
-    if not isinstance(search_note, dict) or search_note.get("status") != "ok":
-        return ""
-    lines = []
-    for line in str(search_note.get("context") or "").splitlines():
-        if line.startswith("- "):
-            snippet = " ".join(line[2:].split())
-            if snippet:
-                lines.append(snippet)
-    return neutralize(" ".join(lines))[:240].strip()
 
 
 def public_failure(error: BaseException, search_note=None) -> str:

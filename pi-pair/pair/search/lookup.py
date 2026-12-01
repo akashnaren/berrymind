@@ -225,7 +225,21 @@ _SESSIONS: dict[tuple, http.client.HTTPSConnection] = {}
 _SESSION_MAX = 8
 
 
+def _cache_key(text: str) -> str:
+    """The folded query and the kind of lookup it runs, so kinds never share a row."""
+    if weather_place(text) is not None:
+        kind = "weather"
+    elif quote_symbols(text) is not None:
+        kind = "quote"
+    elif fact_subject(text):
+        kind = "fact"
+    else:
+        kind = "news" if news_query(text) else "web"
+    return kind + "|" + text.casefold()
+
+
 def _web_get(text: str) -> dict | None:
+    text = _cache_key(text)
     now = time.monotonic()
     with _WEB_LOCK:
         row = _WEB_CACHE.get(text)
@@ -239,6 +253,7 @@ def _web_get(text: str) -> dict | None:
 
 
 def _web_put(text: str, payload: dict, ttl: float | None = None) -> None:
+    text = _cache_key(text)
     if ttl is None:
         ttl = _WEB_OK_TTL if payload.get("status") == "ok" else _WEB_FAIL_TTL
     with _WEB_LOCK:

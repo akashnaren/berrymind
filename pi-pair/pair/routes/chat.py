@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import threading
 import time
 
@@ -24,19 +23,21 @@ from pair.model.modes import (
 )
 from pair.model.preload import resident_models, schedule_pro_warm, wait_for_resident
 from pair.model.think import decode_plan
-from pair.routes.base import safe_write, status_event, write_event
 from pair.routes.memory import _memory_prompt
 from pair.routes.public_api import stamp
-from pair.routes.status import _claim_wait, listed_chat_models, mode_fields
+from pair.routes.status import _claim_wait, listed_chat_models
 from pair.search.answer import identity_line, settle_search
 from pair.turn.abilities import tail_hints
+from pair.turn.intent import CHAT, decide
 from pair.turn.moderate import moderate
-from pair.turn.search_ask import should_lookup, web_search_request
+from pair.turn.search_ask import web_search_request
 from pair.turn.shape import (
     GROUNDED_RULE,
     NO_RESULTS_RULE,
+    SMALLTALK_PREDICT,
     explanation_limit,
     shape_messages,
+    smalltalk_messages,
     structure_hint,
     turns_for_memory,
 )
@@ -56,11 +57,6 @@ def message_text(content) -> str:
                 parts.append(str(item.get("text") or ""))
         return "\n".join(parts)
     return str(content or "")
-
-
-def _named_can_generate(target: str) -> bool:
-    named = next((peer for peer in runtime.PEERS if peer["name"] == target), None)
-    return named is not None and may_generate(named)
 
 
 def last_user_text(messages) -> str:
@@ -159,6 +155,8 @@ def _recall_context(handler, messages, prompt: str) -> str:
 
 
 class ChatRoutes:
+    _smalltalk = False
+
     def _validate_chat(self, data: dict) -> bool:
         """False after a 400. A chat needs one non-empty user message."""
         messages = data.get("messages")
@@ -191,19 +189,33 @@ class ChatRoutes:
         self._usage = {}
         self._ttft_ms = 0
         self._queue_t0 = None
+        self._smalltalk = False
 
-    def _arm_search(
-        self, prompt: str, force: bool, mesh: bool, prior: bool = False
-    ) -> bool:
-        """Search a fresh fact, or an explicit ask. Chat stays local."""
+    def _arm_search(self, decision, prompt: str, force: bool, mesh: bool) -> bool:
+        """Search a fresh fact or an explicit ask. Chat stays local."""
         from pair.turn.shape import user_question
 
-        if not mesh or not should_lookup(prompt, force, prior=prior):
+        if not mesh or not decision.search:
             return False
         self._decide_source = "user" if force else "keyword"
         self._decide_label = "search"
         self._search_query = user_question(prompt).strip() or (prompt or "").strip()
         return True
+
+    def _shape(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
+        """The prompt the model sees. Small talk gets only its own line."""
+        if self._smalltalk:
+            return smalltalk_messages(prompt)
+        return shape_messages(
+            rows,
+            prompt,
+            knobs,
+            effort,
+            _prompt_note(search_note),
+            hints=hints,
+            facts=facts,
+            summary=summary,
+        )
 
     def _stamp_decide(self, payload: dict) -> None:
         if self._public():
@@ -235,11 +247,6 @@ class ChatRoutes:
         )
         payload["pi_timing"] = present(timing, self._public())
         self._stamp_decide(payload)
-
-    def _effort_name(self) -> str:
-        """Low, Medium, or High when the turn named one. Empty otherwise."""
-        plan = getattr(self, "_decode_plan", None)
-        return str(getattr(plan, "name", "") or "")
 
     def _chosen_mode(self, data: dict) -> str:
         """LAN mode word. Thinking levels are not model choices."""
@@ -281,24 +288,6 @@ class ChatRoutes:
         self.pi_mode = mode_name
         self.pi_route = mode_name
         return model
-
-    def _remember_canned_mode(self, data: dict) -> tuple[str, str]:
-        """Name the page mode on a map hit without asking Ollama which tags exist."""
-        picked = self._chosen_mode(data)
-        data.pop("mode", None)
-        data.pop("pi_mode", None)
-        if getattr(self, "public_mode", ""):
-            self.pi_mode = ""
-            self.pi_route = ""
-            return "", ""
-        if picked == "auto":
-            self.pi_mode = "auto"
-            self.pi_route = "canned"
-            return "auto", "canned"
-        mode_name, _model = resolve_mode(picked, data.get("model") or runtime.MODEL)
-        self.pi_mode = mode_name
-        self.pi_route = "canned"
-        return mode_name, "canned"
 
     def _begin_cancel(self) -> None:
         """Watch the client socket, and replace any earlier turn with this id."""
@@ -495,12 +484,17 @@ class ChatRoutes:
             )
             > 1
         )
-        do_search = self._arm_search(prompt, force_search, mesh, prior_turn)
+        decision = decide(prompt, forced=force_search, prior=prior_turn)
+        do_search = self._arm_search(decision, prompt, force_search, mesh)
         temperature = _cap_temperature(temperature, do_search)
         who = identity_line(prompt)
         if who:
             grounded = who
             do_search = False
+        elif decision.intent == CHAT and not do_search:
+            # Small talk: a direct short reply. No search, facts, or history.
+            self._smalltalk = True
+            max_tokens = min(int(max_tokens or SMALLTALK_PREDICT), SMALLTALK_PREDICT)
         use_model = grounded is None
         slot = {"held": False, "waiting": False}
         if use_model:
@@ -562,7 +556,7 @@ class ChatRoutes:
                     self._searched = True
                     outbound, search_note = self._timed_search(
                         outbound,
-                        prompt,
+                        self._search_query or prompt,
                         model,
                         getattr(self, "_cancel", None),
                         job=None,
@@ -571,15 +565,15 @@ class ChatRoutes:
                         prompt, search_note, max_tokens, grounded
                     )
                 source_rows = list(outbound)
-                outbound = shape_messages(
+                outbound = self._shape(
                     outbound,
                     prompt,
                     tuned,
                     think_name,
-                    _prompt_note(search_note),
-                    hints=hint,
-                    facts=fact_text,
-                    summary=summary_text,
+                    search_note,
+                    hint,
+                    fact_text,
+                    summary_text,
                 )
                 memory_rows = turns_for_memory(source_rows, outbound)
                 stages = ["thinking"]
@@ -613,104 +607,3 @@ class ChatRoutes:
         finally:
             self._observe_rates()
             release_decode_slot(slot)
-
-    def _cached(
-        self,
-        answer: str,
-        want_stream: bool,
-        started: float,
-        think_name: str = "",
-        mode_name: str = "",
-        route_name: str = "",
-    ) -> None:
-        elapsed = int((time.time() - started) * 1000)
-        note = mode_fields(mode_name, route_name, "")
-        if not want_stream:
-            resp = {
-                "id": "pi-pair",
-                "object": "chat.completion",
-                "choices": [
-                    {
-                        "index": 0,
-                        "message": {"role": "assistant", "content": answer},
-                        "finish_reason": "stop",
-                    }
-                ],
-                "pi_peer": "cache",
-                "pi_chip": "cache",
-                "pi_ms": elapsed,
-                "pi_model": "canned",
-                "pi_kind": "dataset",
-            }
-            if think_name:
-                resp["pi_think"] = think_name
-            resp["pi_stages"] = ["answering"]
-            resp.update(note)
-            apply_tier(self, resp)
-            body = json.dumps(resp).encode()
-            self.send_response(200)
-            self._cors()
-            self.send_header("content-type", "application/json")
-            self.send_header("X-Pi-Peer", "cache")
-            self.send_header("X-Pi-Chip", "cache")
-            if think_name:
-                self.send_header("X-Pi-Think", think_name)
-            self._write_mode_headers(mode_name, route_name, "")
-            self.send_header("content-length", str(len(body)))
-            self.end_headers()
-            safe_write(self, body)
-            return
-        self.send_response(200)
-        self._cors()
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("X-Pi-Peer", "cache")
-        self.send_header("X-Pi-Chip", "cache")
-        if think_name:
-            self.send_header("X-Pi-Think", think_name)
-        self._write_mode_headers(mode_name, route_name, "")
-        self.end_headers()
-        answering = {"pi_stages": ["answering"]}
-        if think_name:
-            answering["pi_think"] = think_name
-        answering.update(note)
-        write_event(self, status_event("answering", answering))
-        first = {
-            "id": "pi-pair",
-            "object": "chat.completion.chunk",
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {"role": "assistant", "content": answer},
-                    "finish_reason": None,
-                }
-            ],
-            "pi_peer": "cache",
-            "pi_chip": "cache",
-            "pi_model": "canned",
-            "pi_kind": "dataset",
-            "pi_stages": ["answering"],
-        }
-        if think_name:
-            first["pi_think"] = think_name
-        first.update(note)
-        apply_tier(self, first)
-        safe_write(self, f"data: {json.dumps(first)}\n\n".encode(), flush=True)
-        final = {
-            "id": "pi-pair",
-            "object": "chat.completion.chunk",
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            "pi_peer": "cache",
-            "pi_chip": "cache",
-            "pi_ms": elapsed,
-            "pi_model": "canned",
-            "pi_kind": "dataset",
-        }
-        if think_name:
-            final["pi_think"] = think_name
-        final["pi_stages"] = ["answering"]
-        final.update(note)
-        apply_tier(self, final)
-        safe_write(self, f"data: {json.dumps(final)}\n\n".encode(), flush=True)
-        safe_write(self, b"data: [DONE]\n\n", flush=True)

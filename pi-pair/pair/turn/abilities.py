@@ -7,7 +7,6 @@ The fence name is the only signal. There is no JSON function call.
 from __future__ import annotations
 
 import json
-import os
 import re
 
 from pair.turn.calc import evaluate_expr
@@ -753,10 +752,6 @@ def tool_notes(
     return "Tool results:\n" + "\n".join(lines)
 
 
-def forward_enabled() -> bool:
-    return os.environ.get("PI_PAIR_TOOL_FORWARD") == "1"
-
-
 CATEGORIES = (
     "persona",
     "calc",
@@ -904,7 +899,7 @@ def _passes(row: dict) -> bool:
         ]
     if category == "effort":
         hint = EFFORT_HINT["high"]
-        return "step-by-step" in hint and "Thinking mode stays off" in hint
+        return "longer" in hint and "step" not in hint.lower()
     if category == "honest":
         lowered = PERSONA.lower()
         return "do not know" not in lowered and "clarifying question" not in lowered

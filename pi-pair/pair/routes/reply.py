@@ -14,7 +14,6 @@ from pair.routes.base import safe_write, status_event, write_event
 from pair.routes.chat import (
     _block,
     _cap_temperature,
-    _prompt_note,
     _tuned_knobs,
     apply_tier,
     release_decode_slot,
@@ -32,13 +31,16 @@ from pair.turn.abilities import (
     tail_hints,
     tool_notes,
 )
-from pair.turn.assist import is_harmful, scrub_reply, settle_reply, stream_release
-from pair.turn.shape import (
-    public_failure,
-    shape_messages,
-    structure_hint,
-    turns_for_memory,
+from pair.turn.assist import (
+    hardware_self,
+    is_harmful,
+    scrub_reply,
+    settle_reply,
+    smalltalk_reply,
+    stream_release,
+    strip_scaffold,
 )
+from pair.turn.shape import public_failure, structure_hint, turns_for_memory
 
 KEEPALIVE_S = 5.0
 
@@ -48,19 +50,39 @@ class DecodeFailed(Exception):
 
 
 _LAST_LOCK = threading.Lock()
-_LAST = {"prompt": "", "answer": "", "chip": "", "peer": ""}
+_LAST_MAX = 64
+_LAST: dict[str, dict] = {}
 
 
-def remember_completion(prompt: str, answer: str, chip: str, peer: str) -> None:
+def remember_completion(
+    prompt: str, answer: str, chip: str, peer: str, client: str = ""
+) -> None:
+    """Keep the latest exchange for this client only, for a bare feedback vote."""
     text = (prompt or "").strip()
     reply = (answer or "").strip()
     if not text or not reply:
         return
     with _LAST_LOCK:
-        _LAST["prompt"] = text
-        _LAST["answer"] = reply
-        _LAST["chip"] = chip
-        _LAST["peer"] = peer
+        _LAST.pop(client, None)
+        if len(_LAST) >= _LAST_MAX:
+            _LAST.pop(next(iter(_LAST)), None)
+        _LAST[client] = {"prompt": text, "answer": reply, "chip": chip, "peer": peer}
+
+
+def tidy_reply(text: str, prompt: str, small: bool) -> str:
+    """No `Step N:` scaffolding. A small-talk reply that is empty or off falls back."""
+    cleaned = strip_scaffold(text, small)
+    if small and (not cleaned.strip() or hardware_self(cleaned)):
+        return smalltalk_reply(prompt)
+    return cleaned
+
+
+def hold_scaffold(text: str) -> bool:
+    """True while the start of a reply may still turn out to be `Step N:`."""
+    head = text.lstrip().lower().lstrip("*-")
+    if len(head) < 4:
+        return "step".startswith(head)
+    return head.startswith("step") and not head[4:5].isalpha()
 
 
 def _content_channels(stream):
@@ -79,9 +101,9 @@ def _content_channels(stream):
             close()
 
 
-def last_completion() -> dict:
+def last_completion(client: str = "") -> dict:
     with _LAST_LOCK:
-        return dict(_LAST)
+        return dict(_LAST.get(client, {}))
 
 
 class ReplyRoutes:
@@ -89,7 +111,7 @@ class ReplyRoutes:
         self, prompt: str, want_stream: bool, started: float, answer: str
     ) -> None:
         """Fixed refusal from the moderation hook. No model, search, or list hint."""
-        remember_completion(prompt, answer, "policy", "policy")
+        remember_completion(prompt, answer, "policy", "policy", self._client_key())
         elapsed = int((time.time() - started) * 1000)
         if not want_stream:
             resp = {
@@ -211,6 +233,7 @@ class ReplyRoutes:
         if refused:
             self._last_reasoning = ""
             return refused, used, False
+        reasoning = "" if self._smalltalk else strip_scaffold(reasoning)
         self._last_reasoning = reasoning
         content = answer
         if not _block(prompt):
@@ -241,7 +264,7 @@ class ReplyRoutes:
         )
         content = ground_reply(content, search_note)
         cut = (getattr(self, "_usage", {}) or {}).get("done_reason") == "length"
-        content = mend_cut_tail(content, cut)
+        content = tidy_reply(mend_cut_tail(content, cut), prompt, self._smalltalk)
         if not str(content).strip():
             raise DecodeFailed(friendly_error(""))
         return content, used, True
@@ -259,7 +282,7 @@ class ReplyRoutes:
         content: str,
     ) -> str:
         """At most one extra decode: tool results, or a single JSON schema retry."""
-        if getattr(self, "_extra_call", False):
+        if getattr(self, "_extra_call", False) or getattr(self, "_smalltalk", False):
             return content
         context = getattr(self, "_local_context", "")
         have = _searched(search_note)
@@ -399,7 +422,7 @@ class ReplyRoutes:
                 if not searched:
                     messages, search_note = self._timed_search(
                         messages,
-                        prompt,
+                        self._search_query or prompt,
                         model,
                         getattr(self, "_cancel", None),
                         job=None,
@@ -428,15 +451,15 @@ class ReplyRoutes:
         if not emit_status("answering", answer_extra or None):
             return
         source_rows = list(messages)
-        messages = shape_messages(
+        messages = self._shape(
             messages,
             prompt,
             knobs,
             think_name,
-            _prompt_note(search_note),
-            hints=tail_hints(prompt, structure_hint(prompt) or ""),
-            facts=fact_text,
-            summary=summary_text,
+            search_note,
+            tail_hints(prompt, structure_hint(prompt) or ""),
+            fact_text,
+            summary_text,
         )
         self._memory_rows = turns_for_memory(source_rows, messages)
         if grounded is not None:
@@ -575,7 +598,12 @@ class ReplyRoutes:
                     if not delta:
                         continue
                     if channel == "thinking":
+                        if self._smalltalk:
+                            continue
                         nxt = "".join(thinking_parts) + delta
+                        if not thinking_flushed and hold_scaffold(nxt):
+                            thinking_parts.append(delta)
+                            continue
                         release = stream_release(nxt)
                         if release == "refuse":
                             # The span that completes the match is not written.
@@ -604,6 +632,8 @@ class ReplyRoutes:
                             closed = True
                         break
                     old = flushed
+                    if not old and hold_scaffold(joined):
+                        continue
                     if "<" in joined and "think" in joined.lower():
                         visible, leaked = peel_think(joined)
                         if leaked and stream_release(leaked) == "refuse":
@@ -658,6 +688,8 @@ class ReplyRoutes:
                     else:
                         parts[:] = [visible] if visible else []
                 rest = "".join(thinking_parts)[thinking_flushed:]
+                if not thinking_flushed:
+                    rest = strip_scaffold(rest)
                 if rest and not emit_reasoning(rest):
                     closed = True
             self._last_reasoning = "" if policy else "".join(thinking_parts)
@@ -670,7 +702,9 @@ class ReplyRoutes:
                     note_exchange(
                         prompt, answer, chip=chip, peer=peer["name"], train=True
                     )
-                    remember_completion(prompt, answer, chip, peer["name"])
+                    remember_completion(
+                        prompt, answer, chip, peer["name"], self._client_key()
+                    )
                 return
             if policy:
                 answer = policy
@@ -693,7 +727,9 @@ class ReplyRoutes:
                     self, f"data: {json.dumps(refused)}\n\n".encode(), flush=True
                 ):
                     chip = "brain: pi4" if peer["name"] == "pi4" else peer["name"]
-                    remember_completion(prompt, answer, chip, peer["name"])
+                    remember_completion(
+                        prompt, answer, chip, peer["name"], self._client_key()
+                    )
                     return
             else:
                 answer = "".join(parts)
@@ -720,7 +756,9 @@ class ReplyRoutes:
                     context=getattr(self, "_local_context", ""),
                     have_tools=_searched(search_note),
                 )
-                shown = ground_reply(shown, search_note)
+                shown = tidy_reply(
+                    ground_reply(shown, search_note), prompt, self._smalltalk
+                )
                 visible = "\n".join(
                     line for line in streamed.splitlines() if line.strip()
                 ).strip()
@@ -789,7 +827,7 @@ class ReplyRoutes:
                 note_exchange(
                     prompt, answer, chip=chip, peer=peer["name"], train=trainable
                 )
-            remember_completion(prompt, answer, chip, peer["name"])
+            remember_completion(prompt, answer, chip, peer["name"], self._client_key())
             remembered = getattr(self, "_memory_rows", None)
             self._touch_memory(messages if remembered is None else remembered)
             apply_tier(self, final)
@@ -843,7 +881,7 @@ class ReplyRoutes:
         if not safe_write(self, f"data: {json.dumps(chunk)}\n\n".encode(), flush=True):
             return
         note_exchange(prompt, answer, chip=chip, peer=peer["name"], train=True)
-        remember_completion(prompt, answer, chip, peer["name"])
+        remember_completion(prompt, answer, chip, peer["name"], self._client_key())
         elapsed = int((time.time() - started) * 1000)
         final = {
             "id": "pi-pair",
@@ -911,7 +949,7 @@ class ReplyRoutes:
         chip = "brain: pi4" if peer["name"] == "pi4" else peer["name"]
         if train:
             note_exchange(prompt, content, chip=chip, peer=peer["name"], train=True)
-        remember_completion(prompt, content, chip, peer["name"])
+        remember_completion(prompt, content, chip, peer["name"], self._client_key())
         self._touch_memory(messages if memory_turns is None else memory_turns)
         release_decode_slot(slot)
         elapsed = int((time.time() - started) * 1000)

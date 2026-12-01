@@ -8,6 +8,7 @@ short deterministic fallback. Chat and small talk finish without search.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from pair.search.answer import fact_subject
@@ -23,19 +24,6 @@ OPEN = "open"
 
 # Labeled lines. Exact after case and space folding. Kept small on purpose.
 _ROUTES: dict[str, tuple[str, ...]] = {
-    CHAT: (
-        "hello",
-        "hi",
-        "hi there",
-        "hey",
-        "thanks",
-        "thank you",
-        "who are you",
-        "how are you",
-        "good morning",
-        "good evening",
-        "bye",
-    ),
     KNOWLEDGE: (
         "what is photosynthesis",
         "explain recursion",
@@ -62,6 +50,16 @@ _ROUTES: dict[str, tuple[str, ...]] = {
         "more detail",
     ),
 }
+
+_SMALL = (
+    r"(?:hi|hello|hey|hiya|howdy|yo|sup|good\s+(?:morning|afternoon|evening|night)"
+    r"|what'?s\s+up|how\s+are\s+you(?:\s+(?:doing|today))*|how'?s\s+it\s+going"
+    r"|ok(?:ay)?|cool|nice|great|got\s+it|i\s+see|there|again"
+    r"|thanks?(?:\s+(?:a\s+lot|so\s+much|again))?|thank\s+you(?:\s+(?:so|very)\s+much)?"
+    r"|thx|ty|bye|goodbye|see\s+you(?:\s+later)?|who\s+are\s+you|what\s+are\s+you)"
+)
+# Whole line only. A greeting with a real question after it is not small talk.
+_SMALLTALK = re.compile(rf"^{_SMALL}(?:[\s,]+{_SMALL})*$")
 
 _LIVE_WORDS = frozenset(
     {
@@ -143,6 +141,8 @@ def decide(prompt: str, *, forced: bool = False, prior: bool = False) -> Decisio
         intent = TOOL
     elif labeled == TOOL:
         intent = TOOL
+    elif _SMALLTALK.match(question):
+        intent = CHAT
     elif labeled == FOLLOW or (
         prior and labeled == "" and question in {"shorter", "longer"}
     ):

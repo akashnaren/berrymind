@@ -53,19 +53,6 @@ def explicit_search(prompt: str) -> bool:
     return _CUE.search(question) is not None
 
 
-def should_lookup(prompt: str, forced: bool, *, prior: bool = False) -> bool:
-    """Search only for a fresh fact or an explicit ask.
-
-    The Search control (`forced`) still does not search a greeting, thanks,
-    general knowledge, a tool task, or a follow-up. An explicit ask searches
-    even when the control is off.
-    """
-    # intent imports explicit_search from this module, so the import stays local.
-    from pair.turn.intent import decide
-
-    return decide(prompt, forced=forced, prior=prior).search
-
-
 def web_search_request(data: dict) -> bool:
     """True forces a lookup. False leaves the keyword backup.
 

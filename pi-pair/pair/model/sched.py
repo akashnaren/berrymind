@@ -456,14 +456,6 @@ class InferenceGate:
             raise RuntimeError("a tool job took the decode slot")
         return result
 
-    def job_counts(self) -> dict:
-        with self._cv:
-            return {
-                "interactive": self._in_flight + len(self._queue),
-                "background": 1 if self._bg_cancel is not None else 0,
-                "tool": self._tool_jobs,
-            }
-
 
 def heat_delay_s(temp_c: float | None = None) -> float:
     """Seconds to wait before the next decode. Zero when the board is cool."""
