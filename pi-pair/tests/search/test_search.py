@@ -97,7 +97,7 @@ class SearchParse(unittest.TestCase):
                 return _Resp(PAGE)
             raise AssertionError(url)
 
-        result = lookup_web("how tall is the bench", opener=opener)
+        result = lookup_web("tall bench review", opener=opener)
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["sources"][0]["title"], "Bench note")
         self.assertEqual(result["sources"][0]["url"], "https://example.com/bench")
@@ -107,7 +107,11 @@ class SearchParse(unittest.TestCase):
         self.assertNotIn("secret()", result["context"])
         self.assertNotIn("https://example.com/login", json.dumps(result["sources"]))
         self.assertNotIn("127.0.0.1", json.dumps(result))
-        pages = [url for url in fetched if "duckduckgo.com" not in url]
+        pages = [
+            url
+            for url in fetched
+            if "duckduckgo.com" not in url and "rest.php" not in url
+        ]
         self.assertEqual(pages, [])
         self.assertEqual(
             [item["url"] for item in result["sources"]],

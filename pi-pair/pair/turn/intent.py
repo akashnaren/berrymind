@@ -1,9 +1,9 @@
-"""One intent for a turn. No model call and no embed hop.
+"""One decision for a turn. No model call and no embed hop.
 
 Frontier tool routers let the model choose (`tool_choice=auto`) or embed the
-line and compare it with labeled routes. Both cost a model pass. This table
-is the route list: a few labeled lines per intent, matched exactly, then a
-short deterministic fallback. Chat and small talk finish without search.
+line and compare it with labeled routes. Both cost a model pass. This is the
+rule list instead: what the line asks (see `search.plan`), then a short
+deterministic classification. Chat and small talk finish without search.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from pair.search.answer import fact_subject
+from pair.search.plan import Plan, understand
 from pair.turn.search_ask import explicit_search
 from pair.turn.shape import ATTACH_MARK, user_question
 
@@ -22,34 +22,13 @@ TOOL = "tool"
 FOLLOW = "followup"
 OPEN = "open"
 
-# Labeled lines. Exact after case and space folding. Kept small on purpose.
-_ROUTES: dict[str, tuple[str, ...]] = {
-    KNOWLEDGE: (
-        "what is photosynthesis",
-        "explain recursion",
-        "what is a binary search",
-        "how does a transistor work",
-    ),
-    FRESH: (
-        "latest nvidia stock price",
-        "weather in fremont today",
-        "latest news",
-        "news about the launch",
-    ),
-    TOOL: (
-        "read this image text",
-        "read the text in this image",
-        "ocr this",
-        "what does this picture say",
-    ),
-    FOLLOW: (
-        "make it shorter",
-        "make it longer",
-        "try again",
-        "continue",
-        "more detail",
-    ),
-}
+_FOLLOW = (
+    "make it shorter",
+    "make it longer",
+    "try again",
+    "continue",
+    "more detail",
+)
 
 _SMALL = (
     r"(?:hi|hello|hey|hiya|howdy|yo|sup|good\s+(?:morning|afternoon|evening|night)"
@@ -78,9 +57,10 @@ _LIVE_WORDS = frozenset(
         "scores",
     }
 )
-_TOOL_WORDS = frozenset(
+_PICTURE_WORDS = frozenset(
     {"ocr", "image", "images", "picture", "pictures", "photo", "photos", "screenshot"}
 )
+_READ_WORDS = frozenset({"read", "say", "says", "text", "ocr"})
 _KNOWLEDGE_HEADS = (
     "what is",
     "what's",
@@ -99,70 +79,45 @@ def _fold(text: str) -> str:
     return " ".join((text or "").strip().lower().split()).strip("?!.,;:\"'")
 
 
-def _index() -> dict[str, str]:
-    table: dict[str, str] = {}
-    for name, rows in _ROUTES.items():
-        for row in rows:
-            table[_fold(row)] = name
-    return table
-
-
-_INDEX = _index()
-
-
 @dataclass(frozen=True)
 class Decision:
     intent: str
     search: bool
     images: bool
-    canned: bool
+    plan: Plan
     mode: str = "flash"
 
 
-def _words(text: str) -> list[str]:
-    return [word.strip("?!.,;:\"'") for word in text.split() if word.strip("?!.,;:\"'")]
+def decide(
+    prompt: str, *, forced: bool = False, prior: bool = False, before: str = ""
+) -> Decision:
+    """Classify one line. `forced` is the Search control. It does not search chat.
 
-
-def decide(prompt: str, *, forced: bool = False, prior: bool = False) -> Decision:
-    """Classify one line. `forced` is the Search control. It does not search chat."""
+    `before` is the previous user line of this chat, for a follow-up like
+    "and Germany?". The plan carries the resolved line.
+    """
     raw = prompt or ""
-    question = _fold(user_question(raw))
-    words = _words(question)
-    bag = set(words)
-    attached = ATTACH_MARK in raw
+    plan = understand(user_question(raw), before)
+    question = _fold(plan.query)
+    bag = {word.strip("?!.,;:\"'") for word in question.split()}
     asked = explicit_search(raw)
-    labeled = _INDEX.get(question, "")
 
-    if (
-        attached
-        or "read this image" in question
-        or (bag & _TOOL_WORDS and "read" in bag)
-    ):
-        intent = TOOL
-    elif labeled == TOOL:
+    if ATTACH_MARK in raw or (bag & _PICTURE_WORDS and bag & _READ_WORDS):
         intent = TOOL
     elif _SMALLTALK.match(question):
         intent = CHAT
-    elif labeled == FOLLOW or (
-        prior and labeled == "" and question in {"shorter", "longer"}
+    elif (prior and question in {"shorter", "longer"}) or any(
+        question == row or question.startswith(row + " ") for row in _FOLLOW
     ):
         intent = FOLLOW
-    elif any(
-        question == row or question.startswith(row + " ") for row in _ROUTES[FOLLOW]
-    ):
-        intent = FOLLOW
-    elif labeled == FRESH or asked or (bag & _LIVE_WORDS):
+    elif asked or bag & _LIVE_WORDS or plan.kind in ("weather", "quote", "news"):
         intent = FRESH
-    elif labeled == CHAT or labeled == KNOWLEDGE:
-        intent = labeled
     elif question.startswith(_KNOWLEDGE_HEADS):
         intent = KNOWLEDGE
-    elif labeled:
-        intent = labeled
     else:
         intent = OPEN
 
-    search = bool(asked or (forced and intent == FRESH) or fact_subject(question))
-    images = intent == TOOL
-    canned = intent in {CHAT, KNOWLEDGE} and not prior and not attached
-    return Decision(intent, search, images, canned)
+    ground = plan.kind in ("capital", "fact") or (
+        forced and (intent == FRESH or plan.kind == "topic")
+    )
+    return Decision(intent, bool(asked or ground), intent == TOOL, plan)

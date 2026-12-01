@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from pair.core.errors import friendly_error
 from pair.model.knobs import attachment_limit, inference_knobs, search_note_limit
 from pair.model.modes import PRO
-from pair.search.answer import news_query
+from pair.search.plan import news_query
 from pair.turn.calc import notes_for
 
 ATTACH_MARK = "\n\n---\n"
@@ -105,6 +105,12 @@ _EXPLAIN_HEADS = (
     "why is ",
     "why do ",
 )
+_LIST = re.compile(
+    r"\b(?:list|bullets?|bulleted|steps|tips|ideas|ways|top\s+\d+"
+    r"|\d+\s+(?:things|ways|tips|reasons|ideas|facts))\b",
+    re.I,
+)
+LIST_HINT = "Reply with a short markdown list, one line per item, and no long intro."
 _EXPLAIN_LONG = re.compile(
     r"\b(?:in detail|step[- ]by[- ]step|essay|thorough|list every|top\s+\d+)\b",
     re.I,
@@ -118,7 +124,7 @@ def concise_explanation(prompt: str, effort: str = "") -> bool:
     question = " ".join((user_question(prompt) or "").split()).strip("?!.,;:\"'")
     if not question or _EXPLAIN_LONG.search(question) or news_query(question):
         return False
-    if notes_for(question):
+    if _LIST.search(question) or notes_for(question):
         return False
     return question.lower().startswith(_EXPLAIN_HEADS)
 
@@ -259,18 +265,20 @@ def structure_hint(prompt: str) -> str | None:
     """One short system hint for a diagram. Plots and tables get none."""
     if is_flow_request(prompt):
         return FLOW_HINT
+    if _LIST.search(user_question(prompt)):
+        return LIST_HINT
     return None
 
 
 GROUNDED_RULE = (
-    "Answer from these notes in a few sentences. "
-    "Cite each site as (Source, date) using only the source and date written there. "
+    "Answer only from these notes, in three to five short sentences, or a short list if asked. "
+    "Name the source once in brackets, as written in the notes. "
     "Do not invent a number, a price, or a date. "
-    "Do not add a note about the sources."
+    "If the notes do not answer the question, say so in one sentence."
 )
 NO_RESULTS_RULE = (
-    "The web search found nothing useful. Tell the user in one sentence that you could not "
-    "find reliable results and offer to try other wording. Never guess a name, job title, "
+    "The lookup found nothing useful. Tell the user in one short sentence that you could "
+    "not find reliable information and offer to try other wording. Never guess a name, "
     "role, date, or number."
 )
 
@@ -759,6 +767,19 @@ def smalltalk_messages(prompt: str) -> list:
     return [
         {"role": "system", "content": SMALLTALK},
         {"role": "user", "content": text},
+    ]
+
+
+def grounded_messages(prompt: str, note: str) -> list:
+    """A general fact: the Wikipedia lead and the rule, and only the user's line.
+
+    The persona, fence samples, and history add prompt tokens a plain answer
+    from notes does not need, and the Pi prefills them at the cost of seconds.
+    """
+    system = f"You are BerryMind, a concise assistant.\n{note}\n{GROUNDED_RULE}"
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user_question(prompt)},
     ]
 
 

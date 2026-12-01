@@ -474,6 +474,12 @@ class BaseRoutes:
         self._sse_lock = None
         super().finish()
 
+    def _chat_key(self) -> str:
+        """Client and chat, so two chats from one browser never share a record."""
+        headers = getattr(self, "headers", None)
+        chat = str(headers.get("X-Pi-Chat") or "").strip() if headers else ""
+        return f"{self._client_key()}/{chat[:80]}"
+
     def _client_key(self) -> str:
         """Header id when the caller set one, otherwise the socket address."""
         header = ""

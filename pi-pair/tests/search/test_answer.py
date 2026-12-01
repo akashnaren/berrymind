@@ -13,14 +13,11 @@ from pair.search.answer import (
     DIRECT_READ_S,
     FORECAST_MISS,
     IDENTITY,
+    LOOKUP_MISS,
     STRUCTURED_BUDGET,
-    WIKI_MISS,
-    capital_from_wikidata,
-    capital_place,
     capital_qid,
     direct_miss,
     extract_fact,
-    fact_subject,
     ground_reply,
     identity_line,
     keep_direct_miss,
@@ -28,17 +25,19 @@ from pair.search.answer import (
     news_token_cap,
     pack_results,
     pick_place,
-    pick_wikidata_id,
     quote_miss,
+    render_capital,
     render_quote,
     render_weather,
 )
 from pair.search.lookup import lookup_web
+from pair.search.plan import understand
 
 _GEO = {
     "results": [
         {
             "name": "Fremont",
+            "population": 26000,
             "admin1": "Nebraska",
             "country_code": "US",
             "latitude": 41.43,
@@ -46,6 +45,7 @@ _GEO = {
         },
         {
             "name": "Fremont",
+            "population": 230000,
             "admin1": "California",
             "country_code": "US",
             "latitude": 37.55,
@@ -177,6 +177,25 @@ def _fixture_opener(request, timeout=None):
         return _Resp(json.dumps(_GEO))
     if "api.open-meteo.com" in url:
         return _Resp(json.dumps(_FORECAST))
+    if "finance/search" in url:
+        found = "BTC-USD" if "q=bitcoin" in url else "NVDA"
+        name = "Bitcoin USD" if found == "BTC-USD" else "NVIDIA Corporation"
+        kind = "CRYPTOCURRENCY" if found == "BTC-USD" else "EQUITY"
+        return _Resp(
+            json.dumps(
+                {
+                    "quotes": [
+                        {"symbol": "X=F", "quoteType": "FUTURE", "shortname": name},
+                        {
+                            "symbol": found,
+                            "quoteType": kind,
+                            "shortname": name,
+                            "score": 50000,
+                        },
+                    ]
+                }
+            )
+        )
     if "finance.yahoo.com/v8/finance/chart/NVDA" in url:
         return _Resp(json.dumps(_YAHOO))
     if "finance.yahoo.com/v8/finance/chart/BTC-USD" in url:
@@ -334,7 +353,7 @@ class DirectAnswers(unittest.TestCase):
                         self.assertEqual(identity_line(prompt), expected)
                         self.assertEqual(identity_line("who are you"), expected)
                         self.assertEqual(identity_line("Hi!"), "")
-                        self.assertEqual(fact_subject(prompt), "")
+                        self.assertFalse(understand(prompt).structured)
                     else:
                         raise AssertionError(prompt)
             self.assertEqual(
@@ -388,7 +407,7 @@ class DirectAnswers(unittest.TestCase):
                             found["sources"][0]["url"],
                             "https://www.wikidata.org/wiki/Q3114",
                         )
-                        self.assertEqual(fact_subject("What is 2+2?"), "")
+                        self.assertFalse(understand("What is 2+2?").structured)
             search._web_put(
                 "Fremont weather",
                 {
@@ -419,57 +438,18 @@ class DirectAnswers(unittest.TestCase):
             search._resolve = previous
 
     def test_capital_table_and_weather_keep(self):
-        rows = (
-            (
-                "Australia",
-                "Q408",
-                "country in Oceania",
-                "Q3114",
-                "Canberra",
-                "Q3235",
-                "Australian Capital Territory",
-            ),
-            ("France", "Q142", "country in Western Europe", "Q90", "Paris", "", ""),
-            (
-                "California",
-                "Q99",
-                "state of the United States",
-                "Q18013",
-                "Sacramento",
-                "",
-                "",
-            ),
-            ("Japan", "Q17", "island country in East Asia", "Q1490", "Tokyo", "", ""),
+        self.assertEqual(
+            render_capital("Japan", "Tokyo", "Wikidata"),
+            "The capital of Japan is Tokyo. (Wikidata)",
         )
-        for place, qid, desc, city_id, city, decoy_id, decoy_label in rows:
-            with self.subTest(place=place):
-                found = []
-                if decoy_id:
-                    found.append(
-                        {
-                            "id": decoy_id,
-                            "label": decoy_label,
-                            "description": "territory of Australia",
-                        }
-                    )
-                found.append({"id": qid, "label": place, "description": desc})
-                payload = {"search": found}
-                self.assertEqual(pick_wikidata_id(payload, place), qid)
-                claims = {
-                    "claims": {
-                        "P36": [{"mainsnak": {"datavalue": {"value": {"id": city_id}}}}]
-                    }
-                }
-                label = {"entities": {city_id: {"labels": {"en": {"value": city}}}}}
-                self.assertEqual(
-                    capital_from_wikidata(place, payload, claims, label),
-                    f"The capital of {place} is {city}. (Wikidata)",
-                )
-        self.assertEqual(capital_place("capital of Australia"), "Australia")
-        self.assertEqual(fact_subject("Capital of Australia"), "Capital of Australia")
-        self.assertEqual(fact_subject("capital of California"), "capital of California")
-        self.assertEqual(capital_place("capital of the United States"), "United States")
-        self.assertEqual(capital_place("president of France"), "")
+        for text, kind, entity in (
+            ("capital of Australia", "capital", "Australia"),
+            ("Capital of California", "capital", "California"),
+            ("capital of the United States", "capital", "United States"),
+        ):
+            plan = understand(text)
+            self.assertEqual((plan.kind, plan.entity), (kind, entity), text)
+        self.assertNotEqual(understand("president of France").kind, "capital")
         self.assertEqual(
             capital_qid(
                 {
@@ -526,7 +506,7 @@ class DirectAnswers(unittest.TestCase):
         search._WEB_CACHE.clear()
         try:
             fallback = lookup_web("What is the capital of Australia?", opener=wiki_only)
-            self.assertEqual(fallback["answer"], WIKI_MISS)
+            self.assertEqual(fallback["answer"], LOOKUP_MISS)
             self.assertNotIn("Canberra", fallback["answer"])
             self.assertFalse(any("wikipedia.org" in url for url in seen))
             self.assertTrue(any("wbsearchentities" in url for url in seen))

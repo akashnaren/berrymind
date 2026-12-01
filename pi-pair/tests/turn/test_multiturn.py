@@ -20,11 +20,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pair.core import runtime
 from pair.routes import reply as reply_routes
 from pair.routes import search as search_routes
+from pair.search.answer import FACT_PREDICT, NO_FACT
 from pair.server import make_server
-from pair.turn.shape import SMALLTALK
+from pair.turn.shape import GROUNDED_RULE, SMALLTALK
 from tests.support.fakes import _start
 
 CAPITAL = "The capital of France is Paris. (Wikidata)"
+GERMANY = "The capital of Germany is Berlin. (Wikidata)"
+TOMORROW = "Fremont, California tomorrow: high 66°F, low 50°F. (Open-Meteo)"
+OWLS = "- Owl: Owls turn their heads about 270 degrees. (Wikipedia)"
 WEATHER = "Fremont, California: 61°F and clear. (Open-Meteo)"
 NEWS = "- Chip makers rally (Reuters, Dec 1)"
 STEPS = re.compile(r"step\s*\d", re.I)
@@ -64,11 +68,20 @@ class BleedyModel(BaseHTTPRequestHandler):
             if row.get("role") == "system" or row["content"] not in CLIENT_ROWS
         ).lower()
         with _LOCK:
-            CALLS.append({"rows": rows, "injected": injected, "question": question})
+            CALLS.append(
+                {
+                    "rows": rows,
+                    "injected": injected,
+                    "question": question,
+                    "predict": (payload.get("options") or {}).get("num_predict"),
+                }
+            )
         time.sleep(0.05)
         leaked = "france" in injected or "paris" in injected
         if self.plans or (leaked and "france" not in question):
             text = PLANNER
+        elif "270 degrees" in injected:
+            text = "Owls turn their heads about 270 degrees. (Wikipedia)"
         elif "thank" in question:
             text = "You're welcome!"
         elif "how are you" in question:
@@ -76,7 +89,7 @@ class BleedyModel(BaseHTTPRequestHandler):
         elif "hello" in question or "hi" in question.split():
             text = "Hi! How can I help?"
         else:
-            text = "Owls turn their heads about 270 degrees."
+            text = "Owls are birds."
         done = json.dumps({"message": {"content": text}, "done": True}) + "\n"
         self._send(done.encode(), "application/x-ndjson")
 
@@ -84,6 +97,8 @@ class BleedyModel(BaseHTTPRequestHandler):
 def _lookup(query: str, opener=None) -> dict:
     answers = {
         "capital of france": CAPITAL,
+        "capital of germany": GERMANY,
+        "tomorrow": TOMORROW,
         "weather": WEATHER,
         "news": NEWS,
     }
@@ -97,23 +112,30 @@ def _lookup(query: str, opener=None) -> dict:
                 "context": answer,
                 "answer": answer,
             }
+    if "owls" in low:
+        source = {"title": "Owl", "url": "https://en.wikipedia.org/wiki/Owl"}
+        source["source"] = "Wikipedia"
+        return {"status": "ok", "sources": [source], "context": OWLS}
     return {"status": "failed", "sources": [], "context": ""}
 
 
-# (prompt, route, text the visible reply must contain)
+# (prompt, route, text the visible reply must contain, query the lookup must get)
 FRANCE = (
-    ("What is the capital of France?", "structured", "Paris"),
-    ("Hello", "smalltalk", "Hi!"),
-    ("How are you", "smalltalk", "Doing well"),
-    ("Tell me a fun fact about owls", "general", "Owls"),
+    ("What is the capital of France?", "structured", "Paris", None),
+    ("and Germany?", "structured", "Berlin", "What is the capital of Germany"),
+    ("Hello", "smalltalk", "Hi!", None),
+    ("How are you", "smalltalk", "Doing well", None),
+    ("Tell me a fun fact about owls", "grounded", "270 degrees", None),
+    ("Tell me about the zzyzx quark", "unfound", NO_FACT, None),
 )
 WEATHER_THEN_THANKS = (
-    ("weather in Fremont today", "structured", "Fremont"),
-    ("thanks", "smalltalk", "welcome"),
+    ("weather in Fremont today", "structured", "Fremont", None),
+    ("what about tomorrow", "structured", "tomorrow", "weather in Fremont tomorrow"),
+    ("thanks", "smalltalk", "welcome", None),
 )
 NEWS_THEN_WHO = (
-    ("latest news", "structured", "Reuters"),
-    ("who are you", "identity", "BerryMind"),
+    ("latest news", "structured", "Reuters", None),
+    ("who are you", "identity", "BerryMind", None),
 )
 
 
@@ -165,7 +187,9 @@ class MultiTurn(unittest.TestCase):
         )
         self.port = pair.server_address[1]
 
-    def _turn(self, session: str, history: list[dict], prompt: str, effort="medium"):
+    def _turn(
+        self, session: str, history: list[dict], prompt: str, effort="medium", chat=""
+    ):
         """One streamed turn. Returns the visible reply and the stream's stages."""
         history.append({"role": "user", "content": prompt})
         CLIENT_ROWS.update(row["content"] for row in history)
@@ -179,7 +203,7 @@ class MultiTurn(unittest.TestCase):
                 "X-Pi-Target": "auto",
                 "X-Pi-Mesh": "on",
                 "X-Pi-Client": "client-" + session,
-                "X-Pi-Chat": "chat-" + session,
+                "X-Pi-Chat": chat or "chat-" + session,
             },
         )
         with urllib.request.urlopen(request, timeout=10) as response:
@@ -200,32 +224,39 @@ class MultiTurn(unittest.TestCase):
 
     def _run(self, session: str, sequence) -> None:
         history: list[dict] = []
-        for prompt, route, expect in sequence:
+        for prompt, route, expect, query in sequence:
             text, _stages = self._turn(session, history, prompt)
             label = f"{session}: {prompt}"
             self.assertIn(expect, text, label)
             self.assertIsNone(STEPS.search(text), label)
             self.assertNotIn("Confirm the context", text, label)
-            searched = self.queries.count(prompt)
-            self.assertEqual(searched, 1 if route == "structured" else 0, label)
+            searched = self.queries.count(query or prompt)
+            self.assertEqual(
+                searched, 0 if route in {"smalltalk", "identity"} else 1, label
+            )
             mine = [call for call in CALLS if call["question"].endswith(prompt.lower())]
-            if route in {"structured", "identity"}:
+            if route in {"structured", "identity", "unfound"}:
                 self.assertEqual(mine, [], label)
                 continue
             self.assertEqual(len(mine), 1, label)
-            if "france" in prompt.lower():
-                continue
-            self.assertNotIn("paris", mine[0]["injected"], label)
-            self.assertNotIn("france", mine[0]["injected"], label)
+            call = mine[0]
             if route == "smalltalk":
+                self.assertNotIn("paris", call["injected"], label)
+                self.assertNotIn("germany", call["injected"], label)
                 self.assertEqual(
-                    mine[0]["rows"],
+                    call["rows"],
                     [
                         {"role": "system", "content": SMALLTALK},
                         {"role": "user", "content": prompt},
                     ],
                     label,
                 )
+            elif route == "grounded":
+                self.assertEqual(len(call["rows"]), 2, label)
+                self.assertIn("270 degrees", call["injected"], label)
+                self.assertIn(GROUNDED_RULE.lower(), call["injected"], label)
+                self.assertLessEqual(call["predict"], FACT_PREDICT, label)
+                self.assertNotIn("paris", call["injected"], label)
 
     def test_sequences_take_the_right_route_and_do_not_bleed(self):
         for sequence in (FRANCE, WEATHER_THEN_THANKS, NEWS_THEN_WHO):
@@ -259,13 +290,17 @@ class MultiTurn(unittest.TestCase):
         for thread in threads:
             thread.join(60)
         self.assertEqual(failures, [])
-        self.assertEqual(
-            reply_routes.last_completion("client-alpha")["prompt"],
-            "Tell me a fun fact about owls",
-        )
-        self.assertEqual(
-            reply_routes.last_completion("client-beta")["prompt"], "thanks"
-        )
+        last = reply_routes.last_completion
+        self.assertEqual(last("client-alpha/chat-alpha")["prompt"], FRANCE[-1][0])
+        self.assertEqual(last("client-beta/chat-beta")["prompt"], "thanks")
+
+    def test_last_completion_is_keyed_by_chat_not_just_client(self):
+        for chat, prompt in (("one", "Hello"), ("two", "thanks")):
+            self._turn("same", [], prompt, chat="chat-" + chat)
+        last = reply_routes.last_completion
+        self.assertEqual(last("client-same/chat-one")["prompt"], "Hello")
+        self.assertEqual(last("client-same/chat-two")["prompt"], "thanks")
+        self.assertEqual(last("client-same"), {})
 
 
 if __name__ == "__main__":

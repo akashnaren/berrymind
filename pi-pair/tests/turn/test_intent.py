@@ -13,8 +13,12 @@ _ROWS = (
     ("thanks", True, False, "chat", False, False),
     ("who are you", True, False, "chat", False, False),
     ("good morning", False, False, "chat", False, False),
-    ("what is photosynthesis", True, False, "knowledge", False, False),
-    ("explain recursion", True, False, "knowledge", False, False),
+    ("what is photosynthesis", True, False, "knowledge", True, False),
+    ("what is photosynthesis", False, False, "knowledge", False, False),
+    ("explain recursion", True, False, "knowledge", True, False),
+    ("fun fact about owls", True, False, "open", True, False),
+    ("write a poem about owls", True, False, "open", False, False),
+    ("what do you think of my plan", True, False, "open", False, False),
     ("What is 2+2?", True, False, "knowledge", False, False),
     ("latest Nvidia stock price", True, False, "fresh", True, False),
     ("weather in Fremont today", True, False, "fresh", True, False),
@@ -23,7 +27,7 @@ _ROWS = (
     ("read this image text", True, False, "tool", False, True),
     ("make it shorter", True, True, "followup", False, False),
     ("make it shorter", True, False, "followup", False, False),
-    ("how does a transistor work", True, False, "knowledge", False, False),
+    ("how does a transistor work", True, False, "knowledge", True, False),
 )
 
 
@@ -36,5 +40,5 @@ class IntentTable(unittest.TestCase):
             self.assertEqual(choice.search, search, prompt)
             self.assertEqual(choice.images, images, prompt)
             self.assertEqual(choice.mode, "flash", prompt)
-            if intent in {"chat", "knowledge", "followup"}:
+            if intent in {"chat", "followup"}:
                 self.assertFalse(choice.search, prompt)

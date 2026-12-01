@@ -14,7 +14,14 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
+from pair.search.plan import news_query, understand
+
 NEWS_PREDICT = 120
+_QUOTE_KINDS = frozenset({"EQUITY", "ETF", "CRYPTOCURRENCY", "INDEX"})
+MIN_SCORE = 20000
+SETTLED_POPULATION = 100000
+FACT_PREDICT = 110
+NO_FACT = "I couldn't find reliable information on that. Try other wording?"
 NOTE_SNIPPET = 160
 IDENTITY = (
     "I'm BerryMind, a private assistant running on a small cluster of "
@@ -22,7 +29,7 @@ IDENTITY = (
 )
 QUOTE_MISS = "I couldn't get a live quote right now."
 FORECAST_MISS = "I couldn't get the forecast right now."
-WIKI_MISS = "I couldn't look that up on Wikipedia right now."
+LOOKUP_MISS = "I couldn't look that up right now."
 # News stays on a 3s fetch and a 4s lookup. Weather and quotes get 7s on the
 # node that runs them. The mesh read and the chat join sit just above that.
 STRUCTURED_BUDGET = 7.0
@@ -30,26 +37,6 @@ DIRECT_READ_S = 8.0
 DIRECT_BUDGET_S = 8.5
 
 _WHO = re.compile(r"^(?:who|what) are you(?: anyway)?[?!.]*$", re.I)
-_WEATHER = re.compile(r"\b(?:weather|forecast)\b", re.I)
-_CASUAL = re.compile(
-    r"\b(?:nice|lovely|beautiful|good|bad|great)\s+weather\b|\bweather\s+on\b",
-    re.I,
-)
-_PLACE = re.compile(
-    r"\b(?:what'?s|what is|whats|the|today|tonight|tomorrow|now|current|"
-    r"please|weather|forecast|like|in|for|at|this|week|how|is|it|going|"
-    r"to|be|tell|me|about|show|latest)\b",
-    re.I,
-)
-_QUOTE_WORD = re.compile(
-    r"\b(?:price|prices|quote|stock|stocks|share|shares|crypto)\b",
-    re.I,
-)
-_NEWS_WORD = re.compile(r"\b(?:news|headline|headlines)\b", re.I)
-_FACT_OF = re.compile(
-    r"^(?:what|who)\s+(?:is|was|are|were)\s+(?:the\s+)?(.+?\s+of\s+\S.*?)\s*$",
-    re.I,
-)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _STOP = frozenset({"the", "a", "an", "of", "is", "was", "are", "were"})
 _FACT = re.compile(
@@ -75,63 +62,27 @@ _MONTHS = (
     "Nov",
     "Dec",
 )
-# Yahoo symbol, then the Stooq symbol used only when Yahoo returns nothing.
-_NAMES = {
-    "nvidia": ("NVDA", "nvda.us"),
-    "nvda": ("NVDA", "nvda.us"),
-    "apple": ("AAPL", "aapl.us"),
-    "aapl": ("AAPL", "aapl.us"),
-    "microsoft": ("MSFT", "msft.us"),
-    "msft": ("MSFT", "msft.us"),
-    "google": ("GOOGL", "googl.us"),
-    "alphabet": ("GOOGL", "googl.us"),
-    "googl": ("GOOGL", "googl.us"),
-    "amazon": ("AMZN", "amzn.us"),
-    "amzn": ("AMZN", "amzn.us"),
-    "meta": ("META", "meta.us"),
-    "tesla": ("TSLA", "tsla.us"),
-    "tsla": ("TSLA", "tsla.us"),
-    "bitcoin": ("BTC-USD", "btc.v"),
-    "btc": ("BTC-USD", "btc.v"),
-    "ethereum": ("ETH-USD", "eth.v"),
-    "eth": ("ETH-USD", "eth.v"),
-}
 
 
-def news_query(text: str) -> bool:
-    return _NEWS_WORD.search(text or "") is not None
-
-
-_BARE_CAPITAL = re.compile(r"(?i)^(?:the\s+)?capital\s+of\s+\S")
-
-
-def fact_subject(query: str) -> str:
-    """The 'X of Y' in a short what/who question. Empty for everything else."""
-    text = " ".join((query or "").split()).strip("?!.,;:\"'")
-    if not text or len(text) > 80 or news_query(text):
-        return ""
-    if _BARE_CAPITAL.match(text) and len(text.split()) <= 8:
-        return text
-    match = _FACT_OF.match(text)
-    if not match:
-        return ""
-    subject = " ".join(match.group(1).split()).strip("?!.,;:\"'")
-    if not subject or len(subject) > 60 or len(subject.split()) > 8:
-        return ""
-    return subject
+def lead_sentences(text: str, cap: int) -> str:
+    """Whole sentences from the start of `text` while they fit in `cap` characters."""
+    out = ""
+    for sentence in _SENTENCE.split(text or ""):
+        if out and len(out) + len(sentence) + 1 > cap:
+            break
+        out = f"{out} {sentence}".strip()
+    return out[:cap]
 
 
 def needs_longer_lookup(query: str) -> bool:
     """Weather and quotes do two fetches. News and chat stay on the 4s budget."""
-    return weather_place(query) is not None or quote_symbols(query) is not None
+    return understand(query).kind in ("weather", "quote", "capital", "fact")
 
 
 def direct_miss(query: str) -> str:
-    if weather_place(query) is not None:
-        return FORECAST_MISS
-    if quote_symbols(query) is not None:
-        return QUOTE_MISS
-    return ""
+    return {"weather": FORECAST_MISS, "quote": QUOTE_MISS}.get(
+        understand(query).kind, ""
+    )
 
 
 def keep_direct_miss(query: str, found) -> dict:
@@ -156,53 +107,48 @@ def identity_line(prompt: str) -> str:
     return ""
 
 
-def weather_place(query: str) -> str | None:
-    """Place to forecast, or None when this is not a forecast question."""
-    text = " ".join((query or "").split())
-    if not text or not _WEATHER.search(text) or _CASUAL.search(text):
-        return None
-    place = _PLACE.sub(" ", text)
-    place = re.sub(r"[?!.]+", " ", place)
-    place = " ".join(place.split())
-    return place or "Fremont"
+def name_words(text) -> list[str]:
+    return re.findall(r"[a-z0-9&]+", str(text or "").casefold())
 
 
-def quote_symbols(query: str) -> tuple[str, str] | None:
-    """(Yahoo symbol, Stooq symbol) for a stock or crypto price question."""
-    raw = " ".join((query or "").split())
-    folded = raw.lower()
-    if not raw or not _QUOTE_WORD.search(folded):
-        return None
-    for name, pair in _NAMES.items():
-        if re.search(rf"\b{re.escape(name)}\b", folded):
-            return pair
-    ticker = re.search(r"\b([A-Z]{1,5})\b", raw)
-    if ticker and re.search(
-        r"\b(?:stock|stocks|share|shares|price|prices|quote)\b", folded
-    ):
-        symbol = ticker.group(1)
-        return symbol, symbol.lower() + ".us"
-    return None
+def pick_symbol(payload, ask: str) -> str:
+    """A tradable hit Yahoo ranks well that is the ticker as typed, or whose name is the asked name.
+
+    A ticker that merely spells a common word (MILK, EGGS) is not a match: the
+    name has to hold every asked word and be mostly those words.
+    """
+    rows = payload.get("quotes") if isinstance(payload, dict) else None
+    words = set(name_words(ask))
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("quoteType") not in _QUOTE_KINDS:
+            continue
+        if (row.get("score") or 0) < MIN_SCORE:
+            continue
+        symbol = str(row.get("symbol") or "")
+        if symbol and ask.isupper() and symbol == ask:
+            return symbol
+        for name in (row.get("shortname"), row.get("longname")):
+            held = name_words(name)
+            if symbol and words and words <= set(held) and 2 * len(words) >= len(held):
+                return symbol
+    return ""
 
 
 def pick_place(results, asked: str) -> dict | None:
-    """US match first. Bare Fremont is Fremont, California."""
+    """Settlements first, then US, then the most populous. Bare Fremont is Fremont, California."""
     rows = [
         row
         for row in results or []
         if isinstance(row, dict) and row.get("latitude") is not None
     ]
-    if not rows:
-        return None
+    towns = [r for r in rows if str(r.get("feature_code") or "").startswith("PPL")]
+    rows = towns or rows
     us = [row for row in rows if str(row.get("country_code") or "").upper() == "US"]
-    pool = us or rows
-    if asked.strip().lower() == "fremont":
-        for row in pool:
-            name = str(row.get("name") or "").lower()
-            admin = str(row.get("admin1") or "").lower()
-            if name == "fremont" and admin == "california":
-                return row
-    return pool[0]
+    return max(us or rows, key=lambda row: row.get("population") or 0, default=None)
+
+
+def settled(place) -> bool:
+    return bool(place) and (place.get("population") or 0) >= SETTLED_POPULATION
 
 
 def condition_words(code) -> str:
@@ -250,7 +196,7 @@ def _money(value, hint: int) -> str:
         return ""
 
 
-def render_weather(place: dict, forecast: dict) -> str:
+def render_weather(place: dict, forecast: dict, day: int = 0) -> str:
     """One sentence from an Open-Meteo forecast. Empty when the temp is missing."""
     current = forecast.get("current") if isinstance(forecast, dict) else None
     if not isinstance(current, dict):
@@ -266,9 +212,11 @@ def render_weather(place: dict, forecast: dict) -> str:
     highs = daily.get("temperature_2m_max") or []
     lows = daily.get("temperature_2m_min") or []
     rains = daily.get("precipitation_probability_max") or []
-    high = _whole(highs[0]) if highs else ""
-    low = _whole(lows[0]) if lows else ""
-    rain = _whole(rains[0]) if rains else ""
+    high = _whole(highs[day]) if len(highs) > day else ""
+    low = _whole(lows[day]) if len(lows) > day else ""
+    rain = _whole(rains[day]) if len(rains) > day else ""
+    if day and not (high or low or rain):
+        return ""
     sentence = f"{where}: {temp}°F and {words}."
     extra = []
     if high != "" and low != "":
@@ -276,7 +224,10 @@ def render_weather(place: dict, forecast: dict) -> str:
     if rain != "":
         extra.append(f"{rain}% chance of rain")
     if extra:
-        sentence += " Today: " + ", ".join(extra) + "."
+        detail = ", ".join(extra)
+        sentence = (
+            f"{where} tomorrow: {detail}." if day else f"{sentence} Today: {detail}."
+        )
     return sentence + " (Open-Meteo)"
 
 
@@ -473,15 +424,6 @@ def _words(text: str) -> list[str]:
     ]
 
 
-def capital_place(subject: str) -> str:
-    """The place in 'capital of X'. Empty for any other fact."""
-    text = " ".join((subject or "").split())
-    match = re.match(r"(?i)capital\s+of\s+(?:the\s+)?(.+)$", text)
-    if not match:
-        return ""
-    return match.group(1).strip(" ?!.\"'")
-
-
 def render_capital(place: str, capital: str, source: str) -> str:
     name = " ".join((place or "").split())
     city = " ".join((capital or "").split()).strip(" .")
@@ -490,31 +432,22 @@ def render_capital(place: str, capital: str, source: str) -> str:
     return f"The capital of {name} is {city}. ({source})"
 
 
-def pick_wikidata_id(payload, place: str) -> str:
-    """Prefer the country or state whose label is the place, not a territory."""
-    rows = payload.get("search") if isinstance(payload, dict) else None
-    if not isinstance(rows, list):
-        return ""
-    wanted = " ".join((place or "").lower().split())
-    exact = []
-    other = []
-    for row in rows:
-        if not isinstance(row, dict):
+def pick_entity(ids, claims: dict, sizes: dict) -> str:
+    """The hit that has the asked property; more sitelinks wins when several do."""
+    have = [qid for qid in ids if claims.get(qid)]
+    return max(have, key=lambda qid: sizes.get(qid, 0), default="")
+
+
+def coordinates(claims) -> tuple[float, float] | None:
+    """Latitude and longitude from a wbgetclaims P625 body."""
+    rows = claims.get("P625") if isinstance(claims, dict) else None
+    for claim in rows if isinstance(rows, list) else []:
+        try:
+            value = claim["mainsnak"]["datavalue"]["value"]
+            return float(value["latitude"]), float(value["longitude"])
+        except (KeyError, TypeError, ValueError):
             continue
-        qid = str(row.get("id") or "")
-        label = str(row.get("label") or "")
-        if not qid or not label:
-            continue
-        if label.lower() == wanted:
-            exact.append(row)
-        else:
-            other.append(row)
-    pool = exact or other
-    for hint in ("country", "state of", "constituent country"):
-        for row in pool:
-            if hint in str(row.get("description") or "").lower():
-                return str(row["id"])
-    return str(pool[0]["id"]) if pool else ""
+    return None
 
 
 def _snak_id(claim: dict) -> str:
@@ -579,14 +512,6 @@ def entity_label(payload, qid: str = "") -> str:
     return str(english.get("value") or "")
 
 
-def capital_from_wikidata(place: str, search, entity, label) -> str:
-    city_id = capital_qid(entity)
-    city = entity_label(label, city_id)
-    if not pick_wikidata_id(search, place) or not city:
-        return ""
-    return render_capital(place, city, "Wikidata")
-
-
 def extract_fact(subject: str, extract: str) -> str:
     """One sentence from a Wikipedia extract that names the asked attribute."""
     attribute, _, target = (subject or "").lower().partition(" of ")
@@ -610,6 +535,95 @@ def extract_fact(subject: str, extract: str) -> str:
             best_key = key
             best = text
     return best
+
+
+def claim_values(claims, prop: str, limit: int = 3) -> list[dict]:
+    """The datavalues of a wbgetclaims body: preferred rank first, the latest dated one for a series."""
+    rows = claims.get("claims", {}).get(prop) if isinstance(claims, dict) else None
+    live = [
+        c for c in rows or [] if isinstance(c, dict) and c.get("rank") != "deprecated"
+    ]
+    best = [c for c in live if c.get("rank") == "preferred"] or live
+
+    def dated(claim) -> str:
+        try:
+            return claim["qualifiers"]["P585"][0]["datavalue"]["value"]["time"]
+        except (KeyError, IndexError, TypeError):
+            return ""
+
+    best = sorted(best, key=dated, reverse=True) if any(map(dated, best)) else best
+    values = []
+    for claim in best[:limit]:
+        try:
+            snak = claim["mainsnak"]["datavalue"]
+            values.append({"type": snak["type"], "value": snak["value"]})
+        except (KeyError, TypeError):
+            continue
+    if values and values[0]["type"] != "wikibase-entityid":
+        return values[:1]
+    return values
+
+
+def value_refs(values) -> list[str]:
+    """Entity ids a rendered value needs a label for: item values and quantity units."""
+    out = []
+    for item in values:
+        value = item["value"]
+        if item["type"] == "wikibase-entityid":
+            out.append(str(value.get("id") or ""))
+        elif item["type"] == "quantity":
+            out.append(str(value.get("unit") or "").rsplit("/", 1)[-1])
+    return [q for q in out if q.startswith("Q")]
+
+
+def _number(amount) -> str:
+    number = float(amount)
+    if number == int(number):
+        return f"{int(number):,}"
+    return f"{number:,.2f}".rstrip("0").rstrip(".")
+
+
+def _moment(value: dict) -> str:
+    stamp = str(value.get("time") or "")
+    year, _, rest = stamp.lstrip("+-").partition("-")
+    era = " BCE" if stamp.startswith("-") else ""
+    precision = int(value.get("precision") or 9)
+    month, day = int(rest[:2] or 1), int(rest[3:5] or 1)
+    year = str(int(year))
+    if precision >= 11 and month and day:
+        return f"{day} {_MONTHS_LONG[month - 1]} {year}{era}"
+    if precision == 10 and month:
+        return f"{_MONTHS_LONG[month - 1]} {year}{era}"
+    return year + era
+
+
+_MONTHS_LONG = (
+    "January February March April May June July August September October "
+    "November December"
+).split()
+
+
+def render_value(item: dict, labels: dict) -> str:
+    value = item["value"]
+    if item["type"] == "wikibase-entityid":
+        return labels.get(str(value.get("id") or ""), "")
+    if item["type"] == "quantity":
+        unit = labels.get(str(value.get("unit") or "").rsplit("/", 1)[-1], "")
+        return f"{_number(value['amount'])} {unit}".strip()
+    if item["type"] == "time":
+        return _moment(value)
+    if item["type"] == "string":
+        return str(value)
+    if item["type"] == "monolingualtext":
+        return str(value.get("text") or "")
+    return ""
+
+
+def render_attribute(subject: str, prop: str, values, labels: dict) -> str:
+    shown = [t for t in (render_value(v, labels) for v in values) if t]
+    if not (subject and prop and shown):
+        return ""
+    return f"{subject} - {prop}: {', '.join(shown)}. (Wikidata)"
 
 
 def quote_miss(sources) -> str:
@@ -662,22 +676,45 @@ def ground_reply(reply: str, note) -> str:
     return text
 
 
+def topic_note(note) -> bool:
+    """A Wikipedia lead from a general-fact lookup: notes for the model, no direct answer."""
+    if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
+        return False
+    sources = note.get("sources") or []
+    return (
+        bool(sources)
+        and isinstance(sources[0], dict)
+        and (sources[0].get("source") == "Wikipedia")
+    )
+
+
 def news_token_cap(prompt: str, note, max_tokens) -> int:
     try:
         cap = int(max_tokens or NEWS_PREDICT)
     except (TypeError, ValueError):
         cap = NEWS_PREDICT
+    if topic_note(note):
+        return min(cap, FACT_PREDICT)
     if not isinstance(note, dict) or note.get("status") != "ok" or note.get("answer"):
         return cap
-    if not _NEWS_WORD.search(prompt or ""):
+    if not news_query(prompt):
         return cap
     return min(cap, NEWS_PREDICT)
 
 
 def settle_search(prompt, note, max_tokens, grounded):
-    """Direct answer skips the model. A news note only shortens the decode."""
+    """Direct answer skips the model. A news note only shortens the decode.
+
+    A factual question the lookup could not ground says so, instead of a guess.
+    """
     if grounded:
         return grounded, max_tokens
     if isinstance(note, dict) and note.get("answer"):
         return str(note["answer"]), max_tokens
+    if (
+        isinstance(note, dict)
+        and note.get("status") != "ok"
+        and understand(prompt).kind == "topic"
+    ):
+        return NO_FACT, max_tokens
     return None, news_token_cap(prompt, note, max_tokens)
