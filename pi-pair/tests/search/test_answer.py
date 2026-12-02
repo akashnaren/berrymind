@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from pair.mesh.offload import search_timeouts
-from pair.routes.search import SEARCH_BUDGET_S
+from pair.routes.search import SEARCH_BUDGET_S, SearchRoutes
 from pair.search import lookup as search
 from pair.search import providers, retrieve
 from pair.search.answer import (
@@ -536,3 +536,63 @@ class FromMemory(unittest.TestCase):
         note = {"status": "ok", "sources": [], "context": "Lima is the capital."}
         self.assertIsNone(settle_search(note, 100, None, lambda: "Cusco")[0])
         self.assertEqual(ground_reply("NONE.", {**note, "prompt_note": "x"}), NO_FACT)
+
+
+class GroundNotes(unittest.TestCase):
+    def test_notes_are_kept_when_the_wording_is_not_exact(self):
+        """A bare NONE is reread once. List names match notes by token, not phrase."""
+
+        class Handler(SearchRoutes):
+            calls = 0
+            second = ""
+
+            def _draft_text(self):
+                return "Unsourced draft."
+
+            def _reread(self, note):
+                self.calls += 1
+                return self.second
+
+        rows = (
+            (
+                "NONE",
+                "Saramago, Jose wrote the later novels.",
+                "Jose Saramago wrote the later novels.",
+                False,
+                "Jose Saramago wrote the later novels.",
+                1,
+            ),
+            (
+                "NONE.",
+                "A page about kiln temperatures.",
+                "NONE",
+                True,
+                "Unsourced draft.",
+                1,
+            ),
+            (
+                "- Rudyard Kipling\n- Gabriel Garcia\n- Unrelated Person",
+                "Kipling, Rudyard. García, Gabriel.",
+                "",
+                False,
+                "- Rudyard Kipling\n- Gabriel Garcia",
+                0,
+            ),
+        )
+        for reply, notes, second, memory, prefix, reads in rows:
+            handler = Handler()
+            handler.second = second
+            note = {
+                "status": "ok",
+                "sources": [],
+                "context": notes,
+                "prompt_note": notes,
+            }
+            got = handler._ground(reply, note)
+            with self.subTest(reply=reply):
+                self.assertEqual(handler.calls, reads)
+                self.assertTrue(got.startswith(prefix), got)
+                if memory:
+                    self.assertIn(MEMORY_NOTE, got)
+                else:
+                    self.assertNotIn(MEMORY_NOTE, got)

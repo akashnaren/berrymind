@@ -300,7 +300,15 @@ GROUNDED_RULE = (
     "If two notes give different figures, say they disagree and give both, naming each source. "
     "Read a misspelled name in the question as the closest name in the notes. "
     "Write the reply in the language the user wrote in. "
-    "If the notes do not answer the question, reply with the one word NONE."
+    "Answer with whatever the notes support. If they cover only part of the question, "
+    "give that part and say the notes stop there. "
+    "If nothing in the notes answers the question, reply with the one word NONE."
+)
+EXTRACT_RULE = (
+    "Read the notes above and answer the question from them. "
+    "Use the names and figures as the notes write them. "
+    "If the notes answer only part, give that part and say they stop there. "
+    "If they do not answer it, reply with the one word NONE."
 )
 NO_RESULTS_RULE = (
     "The lookup found nothing useful. Tell the user in one short sentence that you could "

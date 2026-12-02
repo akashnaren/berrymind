@@ -204,6 +204,7 @@ class ReplyRoutes:
         search_note: dict | None,
     ) -> tuple[str, str, bool]:
         """One completion. A failed decode is one sentence."""
+        self._model_turn = (peer, kind, model)
         meta: dict = {}
         try:
             if kind == "llamacpp":
@@ -350,6 +351,7 @@ class ReplyRoutes:
         slot: dict | None = None,
         tuned: dict | None = None,
     ) -> None:
+        self._model_turn = (peer, kind, model)
         self.send_response(200)
         self._cors()
         self.send_header("Content-Type", "text/event-stream")

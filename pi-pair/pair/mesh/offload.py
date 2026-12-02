@@ -32,6 +32,8 @@ _DEFAULTS = {
 _CONNECT_CAP = 2.0
 _READ_CAP = 12.0
 _SLACK = 0.5
+# Below this, a local lookup is not worth starting.
+_FALLBACK_S = 1.5
 
 
 def mesh_config() -> dict:
@@ -147,21 +149,30 @@ def remote_read_timeout(query: str, sources=()) -> float:
     """Socket read for one lookup: its own budget plus slack, never above the cap.
 
     A lookup longer than the normal budget keeps the long read. The configured
-    timeout can only raise this.
+    timeout can only raise this. The read also stops early enough that a local
+    fallback still fits inside the same cap.
     """
     configured = search_timeouts()[1]
     span = budget(query, sources)
     needed = span + _SLACK
     if span > TOTAL_BUDGET:
         needed = max(needed, DIRECT_READ_S)
-    return min(_READ_CAP, max(configured, needed))
+    read_s = min(_READ_CAP, max(configured, needed))
+    ceiling = max(needed, _READ_CAP - _FALLBACK_S)
+    return min(read_s, ceiling)
 
 
 def search_wait(query: str, sources=()) -> float:
-    """How long the brain waits for a remote lookup. It outlives the socket read."""
+    """How long the brain waits for a remote lookup.
+
+    The wait outlives the socket read by a local lookup's own budget, and
+    never past the read cap. A remote timeout therefore still has time to
+    fall back on this machine.
+    """
     read_s = remote_read_timeout(query, sources)
-    base = DIRECT_BUDGET_S if budget(query, sources) > TOTAL_BUDGET else TOTAL_BUDGET
-    return max(base, read_s + _SLACK)
+    span = budget(query, sources)
+    base = DIRECT_BUDGET_S if span > TOTAL_BUDGET else TOTAL_BUDGET
+    return min(_READ_CAP, max(base, read_s + _SLACK + base))
 
 
 def _remote_fail(kind: str, started: float) -> None:
@@ -209,8 +220,10 @@ def lookup_for_brain(
 ) -> dict:
     """pi4 chat search. Remote pi2 first, then the local lookup if pi2 is down.
 
-    `deadline` is a monotonic timestamp. When less than 1.5s remains, the
-    local fallback is skipped so a dead pi2 cannot eat the rest of the budget.
+    `deadline` is a monotonic timestamp. When less than a local lookup's
+    minimum remains, the fallback is skipped so a dead pi2 cannot eat the
+    rest of the budget. The turn budget itself leaves that minimum after the
+    remote read.
     """
     local_fn = local or lookup_web
     if remote_search_enabled():
@@ -219,7 +232,7 @@ def lookup_for_brain(
             copied = dict(found)
             copied["via"] = "pi2"
             return copied
-    if deadline is not None and deadline - time.monotonic() < 1.5:
+    if deadline is not None and deadline - time.monotonic() < _FALLBACK_S:
         failed = {"status": "failed", "sources": [], "context": "", "via": "budget"}
         line = miss(query, sources)
         if line:
