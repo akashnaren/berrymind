@@ -20,6 +20,7 @@ from pair.status.schedule import TZ, in_daytime
 
 _READ_CAP = 65536
 _PROBE_S = 2.5
+_DISK_PROBE_S = 1.5
 
 
 def local_hosts() -> set[str]:
@@ -57,9 +58,9 @@ def local_temp_c() -> float | None:
     return round(float(temp), 1)
 
 
-def http_fetch(url: str):
+def http_fetch(url: str, timeout: float = _PROBE_S):
     try:
-        with urllib.request.urlopen(url, timeout=_PROBE_S) as response:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
             raw = response.read(_READ_CAP)
     except Exception:
         return False, None
@@ -72,6 +73,10 @@ def http_fetch(url: str):
     return True, body
 
 
+def disk_fetch(url: str):
+    return http_fetch(url, timeout=_DISK_PROBE_S)
+
+
 def collect_once(
     *,
     peers: list[dict],
@@ -80,6 +85,7 @@ def collect_once(
     directory: Path,
     is_local,
     metrics: dict,
+    disk_fetch=None,
 ) -> bool:
     """Sample every peer once. Returns False outside 7:00 AM–8:00 PM Pacific."""
     if not in_daytime(now):
@@ -91,7 +97,7 @@ def collect_once(
         if is_local(peer):
             apply_local(board, metrics)
         else:
-            apply_peer_disk(board, peer, fetch)
+            apply_peer_disk(board, peer, disk_fetch or fetch)
         board["updated_at"] = stamped
         boards.append(board)
     record = {"t": stamped, "boards": boards}
@@ -126,5 +132,6 @@ def main() -> int:
         directory=status_dir(),
         is_local=lambda peer: peer_is_local(peer, name=name, hosts=hosts),
         metrics=metrics,
+        disk_fetch=disk_fetch,
     )
     return 0
