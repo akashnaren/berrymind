@@ -159,14 +159,14 @@ function createSession(): RackSession {
   root.hidden = true;
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-modal", "true");
-  root.setAttribute("aria-label", "Raspberry Pi rack");
+  root.setAttribute("aria-label", "Raspberry Pi Rack");
   const canvas = el("canvas");
   canvas.width = 2;
   canvas.height = 2;
   const fallback = el("p", "rack-fallback", "WebGL is unavailable in this browser, so the rack cannot be shown.");
   fallback.hidden = true;
   const bar = el("div", "rack-bar");
-  const title = el("p", "rack-title", "Raspberry Pi rack");
+  const title = el("p", "rack-title", "Raspberry Pi Rack");
   const actions = el("div", "rack-actions");
   const reset = el("button", "rack-btn", "Reset view");
   reset.type = "button";

@@ -1,7 +1,5 @@
 import { el } from "../core/dom";
 
-type RestSource = "recorded" | "schedule";
-
 const CLOCKS = {
   "20:00": "8:00 PM",
   "07:00": "7:00 AM",
@@ -70,7 +68,7 @@ function paintStatus(body: HTMLElement, payload: unknown): void {
     return;
   }
   const data = payload as Record<string, unknown>;
-  const blocks: HTMLElement[] = [scheduleBlock(data), restBlock(data)];
+  const blocks: HTMLElement[] = [scheduleBlock(data)];
   const boards = Array.isArray(data.boards) ? data.boards : [];
   const list = document.createElement("ul");
   list.className = "status-boards";
@@ -95,46 +93,6 @@ function scheduleBlock(data: Record<string, unknown>): HTMLElement {
   return box;
 }
 
-function restBlock(data: Record<string, unknown>): HTMLElement {
-  const rest = data.rest;
-  const source = restSource(field(rest, "source"));
-  const start = typeof field(rest, "start") === "string" ? String(field(rest, "start")) : "";
-  const endValue = field(rest, "end");
-  const end = typeof endValue === "string" ? endValue : "";
-  const box = el("div", "status-rest-copy");
-  box.append(el("span", "status-k", heading(source)));
-  box.append(el("p", "status-v", restCopy(source, start, end)));
-  return box;
-}
-
-function heading(source: RestSource): string {
-  switch (source) {
-    case "recorded":
-      return "Latest rest";
-    case "schedule":
-      return "Latest rest";
-    default: {
-      const neverSource: never = source;
-      return neverSource;
-    }
-  }
-}
-
-function restCopy(source: RestSource, start: string, end: string): string {
-  switch (source) {
-    case "schedule":
-      return "No rest has been recorded yet.";
-    case "recorded":
-      if (!start) return "No rest has been recorded yet.";
-      if (!end) return "Started " + formatWhen(start) + ". Wake time is not recorded yet.";
-      return "Started " + formatWhen(start) + ". Ended " + formatWhen(end) + ".";
-    default: {
-      const neverSource: never = source;
-      return neverSource;
-    }
-  }
-}
-
 function boardRow(item: unknown): HTMLLIElement | null {
   if (!item || typeof item !== "object") return null;
   const board = item as Record<string, unknown>;
@@ -142,7 +100,7 @@ function boardRow(item: unknown): HTMLLIElement | null {
   const row = document.createElement("li");
   row.className = "status-board";
   const title = document.createElement("h3");
-  title.textContent = board.name;
+  title.textContent = boardLabel(board.name);
   const state = el("p", "status-line");
   const boardState = el("span", "status-state " + stateClass(board.up), flag(board.up, "Up", "Down"));
   const services = el("span", "status-state " + stateClass(board.services_ok), "Services " + flag(board.services_ok, "up", "down"));
@@ -152,6 +110,16 @@ function boardRow(item: unknown): HTMLLIElement | null {
   const updated = typeof board.updated_at === "string" ? board.updated_at : "";
   if (updated) row.append(el("p", "status-when", "Updated " + formatWhen(updated)));
   return row;
+}
+
+const BOARD_LABELS: Record<string, string> = {
+  pi2: "Raspberry Pi 2 Board",
+  pi3: "Raspberry Pi 3 Board",
+  pi4: "Raspberry Pi 4 Board",
+};
+
+export function boardLabel(name: string): string {
+  return BOARD_LABELS[name] ?? name;
 }
 
 function stateClass(value: unknown): string {
@@ -193,11 +161,6 @@ function formatWhen(iso: string | null): string {
 function clockLabel(value: unknown): string {
   if (value === "20:00" || value === "07:00") return CLOCKS[value];
   return "";
-}
-
-function restSource(value: unknown): RestSource {
-  if (value === "recorded" || value === "schedule") return value;
-  return "schedule";
 }
 
 function field(value: unknown, key: string): unknown {

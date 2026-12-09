@@ -80,6 +80,16 @@ await esbuild.build({
 });
 
 await esbuild.build({
+  entryPoints: [path.join(root, "src/status-entry.ts")],
+  bundle: true,
+  outfile: path.join(outDir, "status.js"),
+  target: "es2020",
+  minify: true,
+  legalComments: "none",
+  format: "iife",
+});
+
+await esbuild.build({
   entryPoints: [path.join(root, "src/rack/view.ts")],
   bundle: true,
   outfile: path.join(outDir, "rack.js"),
