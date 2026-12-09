@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 
 from pair.core import runtime
@@ -93,6 +94,12 @@ def health_document() -> dict:
     temp = thermal_sample().get("temp_c")
     if temp is not None:
         doc["temp_c"] = temp
+    try:
+        usage = shutil.disk_usage("/")
+        if usage.total > 0:
+            doc["disk_pct"] = round(usage.used * 100 / usage.total, 1)
+    except OSError:
+        pass
     if node_role() == "dataset":
         from pair.nodes import embedder
 

@@ -13,6 +13,7 @@ import { compactMemory, hideMemPopSoon, holdRingTitle, refreshMemoryRing, showMe
 import { bootSplash, paintBrand } from "./ui/brand";
 import { closeModelMenu, modelMenuOpen, moveModelMenu, paintModelMode, paintThinking, paintWebSearch, setModelMenuOpen, setModelMode, setThinking, setWebSearch } from "./ui/controls";
 import { setSourcesOpen } from "./ui/panels";
+import { closeStatus, isStatusOpen, toggleStatus } from "./ui/status";
 import { bindRackEntry } from "./ui/rack-entry.ts";
 import { armBarge, endVoiceMode, ensureOrb, releaseVoice, setVoiceState, toggleVoice, toggleVoiceMode } from "./voice/mode";
 import { firstSpokenSentence, whenSpeechEnds, whenSpeechPulses, whenSpeechStarts } from "./voice/speech";
@@ -25,6 +26,12 @@ export const followExtra = new Map<number, { text: string; hidden: string; attac
 export const ATTACH_TIMEOUT_MS = 60_000;
 
 export const VOICE_CLASSES = ["listening", "heard", "thinking", "speaking", "error"];
+
+document.getElementById("statusLink")?.addEventListener("click", () => toggleStatus());
+document.getElementById("statusClose")?.addEventListener("click", () => closeStatus());
+document.getElementById("statusLayer")?.addEventListener("click", (event) => {
+  if (event.target === event.currentTarget) closeStatus();
+});
 
 byId("go").onclick = () => {
   if (ui.uploading || ui.attachError) return;
@@ -117,6 +124,11 @@ document.addEventListener("click", (event) => {
 
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
+  if (isStatusOpen()) {
+    event.preventDefault();
+    closeStatus();
+    return;
+  }
   const pop = document.getElementById("memPop");
   if (pop) pop.hidden = true;
   setSourcesOpen(false);
