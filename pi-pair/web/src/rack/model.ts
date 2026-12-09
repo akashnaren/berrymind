@@ -225,7 +225,7 @@ function addTrays(mesh: Mesh): void {
   }
 }
 
-/** Corner-cutting passes round the bends of a lead while keeping both ends fixed. */
+/** Corner-cutting passes round the bends of a lead. */
 function smooth(points: readonly Vec3[], passes: number): Vec3[] {
   let line = [...points];
   for (let pass = 0; pass < passes; pass += 1) {
