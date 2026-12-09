@@ -3,7 +3,6 @@ import { imageJob, imageJobs, imagePending, ui } from "../core/state";
 import type { Turn } from "../core/types";
 import { turns } from "../main";
 import { fetchImages, lowSubstance, revealImageStrip } from "../render/images";
-import { revealList, rowsFrom } from "../render/list";
 import { imageWordCount, visibleReply } from "./text";
 import { persistTurns, promptBefore } from "./transcript";
 
@@ -32,7 +31,6 @@ export function wantsImages(item: Turn): boolean {
 }
 
 export function scheduleImages(row: HTMLElement, item: Turn): void {
-  if (item.list && item.list.length) revealList(row, item.list);
   if (item.images && item.images.length) {
     revealImageStrip(row, item.images);
     return;
@@ -57,15 +55,11 @@ export async function loadImages(item: Turn): Promise<void> {
       headers: sessionHeaders(),
     });
     if (ctrl.signal.aborted || !turns.includes(item)) return;
-    item.images = found.cards;
-    item.list = rowsFrom(found.list);
+    item.images = found;
     persistTurns();
     const index = turns.indexOf(item);
     const row = document.querySelector('.msg.bot[data-index="' + index + '"]');
-    if (row && row.isConnected) {
-      revealList(row as HTMLElement, item.list);
-      if (found.cards.length) revealImageStrip(row as HTMLElement, found.cards);
-    }
+    if (row && row.isConnected && found.length) revealImageStrip(row as HTMLElement, found);
   } finally {
     imagePending.delete(item);
     imageJobs.delete(ctrl);

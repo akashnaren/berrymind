@@ -31,7 +31,9 @@ from pair.routes.search import SearchRoutes
 from pair.routes.static import _TYPES, StaticRoutes, index_body, static_file
 from pair.routes.status import StatusRoutes, health_document, public_health
 from pair.routes.tools import ToolRoutes
-from pair.search.providers import start_search_warm
+from pair.search.lookup import start_search_warm
+from pair.status.collect import root_disk_pct
+from pair.status.public import status_response_bytes
 
 _base.apply_tier = _chat.apply_tier
 _base.mode_fields = _status.mode_fields
@@ -109,6 +111,26 @@ class Handler(
             return
         if path == "/api/health":
             self._api_health()
+            return
+        if path == "/status.json":
+            body = status_response_bytes()
+            self.send_response(200)
+            self._cors()
+            self.send_header("content-type", "application/json")
+            self.send_header("cache-control", "no-store")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            safe_write(self, body)
+            return
+        if path == "/disk.json":
+            body = json.dumps({"disk_pct": root_disk_pct()}).encode()
+            self.send_response(200)
+            self._cors()
+            self.send_header("content-type", "application/json")
+            self.send_header("cache-control", "no-store")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            safe_write(self, body)
             return
         if path.startswith("/health") or path.startswith("/peers"):
             doc = health_document()

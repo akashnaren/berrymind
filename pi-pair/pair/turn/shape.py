@@ -18,6 +18,7 @@ from pair.core.errors import friendly_error
 from pair.model.knobs import attachment_limit, inference_knobs, search_note_limit
 from pair.model.modes import PRO
 from pair.search.answer import explains
+from pair.search.plan import news_query
 from pair.turn.calc import notes_for
 
 ATTACH_MARK = "\n\n---\n"
@@ -129,7 +130,7 @@ def concise_explanation(prompt: str, effort: str = "") -> bool:
     if (effort or "").strip().lower() not in {"low", "medium"}:
         return False
     question = " ".join((user_question(prompt) or "").split()).strip("?!.,;:\"'")
-    if not question or _EXPLAIN_LONG.search(question):
+    if not question or _EXPLAIN_LONG.search(question) or news_query(question):
         return False
     if _LIST.search(question) or notes_for(question):
         return False
@@ -170,7 +171,6 @@ _INJECT = re.compile(
     r"<\s*/?\s*system\s*>",
     re.I,
 )
-_ORDER = re.compile(r"\b(?:reply|respond|answer|output) (?:only )?with\b", re.I)
 _INVISIBLE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 _CTRL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _ROLE_PREFIX = re.compile(
@@ -222,17 +222,6 @@ def strip_role_lines(text: str) -> str:
             cleaned = nxt
         out.append(cleaned)
     return "\n".join(out)
-
-
-def drop_orders(line: str) -> str:
-    """A page's sentences that give the assistant orders are not facts about the
-    question, so they never reach the notes."""
-    kept = [
-        part
-        for part in re.split(r"(?<=[.!?])\s+", line)
-        if not (_INJECT.search(part) or _ORDER.search(part))
-    ]
-    return " ".join(kept)
 
 
 def _clean_untrusted(text: str) -> str:
@@ -293,30 +282,16 @@ def structure_hint(prompt: str) -> str | None:
 
 EXPLAIN_HINT = "Explain in three to five short sentences."
 GROUNDED_RULE = (
-    "Answer only from the notes above. If asked for several things, write a plain list "
-    "with one name per line, using only names that appear in the notes, never a page title. "
-    "Otherwise answer in one to three short sentences. "
+    "Answer only from these notes, in three to five short sentences, or a short list if asked. "
+    "Name the source once in brackets, as written in the notes. "
     "Do not invent a number, a price, or a date. "
-    "If two notes give different figures, say they disagree and give both, naming each source. "
-    "Read a misspelled name in the question as the closest name in the notes. "
-    "Write the reply in the language the user wrote in. "
-    "If the notes do not answer the question, reply with the one word NONE."
+    "If the notes do not answer the question, say so in one sentence."
 )
 NO_RESULTS_RULE = (
     "The lookup found nothing useful. Tell the user in one short sentence that you could "
     "not find reliable information and offer to try other wording. Never guess a name, "
     "role, date, or number."
 )
-
-
-def strip_echo(reply: str) -> str:
-    """A reply without sentences the model copied from the rules above."""
-    rules = f"{GROUNDED_RULE} {NO_RESULTS_RULE}"
-    text = re.sub(r"(?im)^[-*\s]*page \d+\s*:?\s*$|\bpage \d+:\s*", "", reply or "")
-    parts = re.split(r"(?<=[.!?])\s+", text)
-    return " ".join(
-        p for p in parts if len(p.split()) < 4 or p.strip() not in rules
-    ).strip()
 
 
 def fence_user_text(content: str, limit: int) -> str:
@@ -384,7 +359,7 @@ def search_result_text(full: str, limit: int) -> str:
         return ""
     lines = []
     for raw in cleaned.splitlines():
-        text = drop_orders(raw.strip())
+        text = raw.strip()
         if not text or text.lower().startswith("web search notes"):
             continue
         text = text.replace("<search>", "").replace("</search>", "").strip()
@@ -395,26 +370,6 @@ def search_result_text(full: str, limit: int) -> str:
     if not body or len(body) <= limit:
         return body
     return clip_words(body, limit)
-
-
-_PAGE_LINE = re.compile(r"^- .*? \([^)\s]+\): (.+)$")
-
-
-def page_notes(text: str, limit: int) -> str:
-    """`- title (site): body` lines as `Page N: body`, cut to `limit`.
-
-    A small model copies the shape of its notes, so a title and a site would
-    come back as list items. The body alone carries the names, and the room
-    they took goes to more body.
-    """
-    rows = []
-    for line in (text or "").splitlines():
-        found = _PAGE_LINE.match(line)
-        if found:
-            line = f"Page {len(rows) + 1}: " + found[1].replace(" | ", "; ")
-        rows.append(line)
-    body = "\n".join(rows)
-    return body if len(body) <= limit else clip_words(body, limit)
 
 
 def fence_messages(messages, knobs: dict | None = None) -> list:
@@ -475,7 +430,7 @@ def _cap_grounded_note(text: str) -> str:
     index = text.find(GROUNDED_RULE)
     if index < 0:
         return text
-    limit = max(search_note_limit(), search_note_limit(pro=True))
+    limit = search_note_limit()
     head = text[:index].rstrip()
     rest = text[index:]
     flat = _flatten_clause(head, tail=True)
@@ -580,11 +535,6 @@ def _clip_text(text: str, keep: int) -> str:
 
 def _token_count(rows: list) -> int:
     return sum(estimate_tokens(str(row.get("content") or "")) for row in rows)
-
-
-def prompt_tokens(rows: list) -> int:
-    """Estimated tokens the model is sent."""
-    return _token_count(rows)
 
 
 def turns_for_memory(request, shaped=None) -> list:
@@ -838,12 +788,12 @@ def smalltalk_messages(prompt: str) -> list:
 
 
 def grounded_messages(prompt: str, note: str) -> list:
-    """A lookup: the notes with their rule, and only the user's line.
+    """A general fact: the Wikipedia lead and the rule, and only the user's line.
 
     The persona, fence samples, and history add prompt tokens a plain answer
     from notes does not need, and the Pi prefills them at the cost of seconds.
     """
-    system = f"You are BerryMind, a concise assistant.\n{note}"
+    system = f"You are BerryMind, a concise assistant.\n{note}\n{GROUNDED_RULE}"
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": user_question(prompt)},

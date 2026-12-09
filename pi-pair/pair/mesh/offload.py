@@ -11,10 +11,8 @@ from urllib.parse import urlparse
 from pair.core import runtime
 from pair.core.config import ROOT
 from pair.flywheel.miss_queue import node_role
-from pair.search.answer import DIRECT_BUDGET_S, DIRECT_READ_S
-from pair.search.lookup import TOTAL_BUDGET
-from pair.search.providers import budget, miss
-from pair.search.retrieve import lookup_web
+from pair.search.answer import DIRECT_READ_S, direct_miss, needs_longer_lookup
+from pair.search.lookup import lookup_web
 
 MESH_PATH = ROOT / "configs" / "runtime" / "mesh_roles.json"
 DEFAULT_DATASET = "akashnaren/pi-mesh-labels"
@@ -26,12 +24,11 @@ _DEFAULTS = {
     "dataset_and_train": ["pi3"],
     "public_labels": ["pi3"],
     "remote_search_connect_timeout_s": 0.6,
-    "remote_search_read_timeout_s": 4.5,
+    "remote_search_read_timeout_s": 3,
     "hf_dataset": DEFAULT_DATASET,
 }
 _CONNECT_CAP = 2.0
 _READ_CAP = 12.0
-_SLACK = 0.5
 
 
 def mesh_config() -> dict:
@@ -65,12 +62,12 @@ def search_timeouts() -> tuple[float, float]:
     """Connect stays short so a dead pi2 cannot stall pi4. Read covers one lookup."""
     cfg = mesh_config()
     connect_default = float(cfg.get("remote_search_connect_timeout_s") or 0.6)
-    read_default = float(cfg.get("remote_search_read_timeout_s") or 4.5)
+    read_default = float(cfg.get("remote_search_read_timeout_s") or 3)
     connect = _env_float("PI_PAIR_REMOTE_SEARCH_CONNECT_TIMEOUT", connect_default)
     read = _env_float("PI_PAIR_REMOTE_SEARCH_TIMEOUT", read_default)
     return (
         _clamp(connect, _CONNECT_CAP, 0.6),
-        _clamp(read, _READ_CAP, 4.5),
+        _clamp(read, _READ_CAP, 3.0),
     )
 
 
@@ -143,33 +140,7 @@ def _http_post(
         conn.close()
 
 
-def remote_read_timeout(query: str, sources=()) -> float:
-    """Socket read for one lookup: its own budget plus slack, never above the cap.
-
-    A lookup longer than the normal budget keeps the long read. The configured
-    timeout can only raise this.
-    """
-    configured = search_timeouts()[1]
-    span = budget(query, sources)
-    needed = span + _SLACK
-    if span > TOTAL_BUDGET:
-        needed = max(needed, DIRECT_READ_S)
-    return min(_READ_CAP, max(configured, needed))
-
-
-def search_wait(query: str, sources=()) -> float:
-    """How long the brain waits for a remote lookup. It outlives the socket read."""
-    read_s = remote_read_timeout(query, sources)
-    base = DIRECT_BUDGET_S if budget(query, sources) > TOTAL_BUDGET else TOTAL_BUDGET
-    return max(base, read_s + _SLACK)
-
-
-def _remote_fail(kind: str, started: float) -> None:
-    elapsed = int((time.perf_counter() - started) * 1000)
-    print(f"remote search failed: {kind} {elapsed}ms", flush=True)
-
-
-def lookup_remote(query: str, sources=()) -> dict | None:
+def lookup_remote(query: str) -> dict | None:
     """POST /v1/search on pi2. None means pi4 should look locally."""
     peer = search_peer()
     if not peer:
@@ -183,18 +154,14 @@ def lookup_remote(query: str, sources=()) -> dict | None:
     except (TypeError, ValueError):
         return None
     url = f"http://{peer['host']}:{port}/v1/search"
-    connect_s = search_timeouts()[0]
-    read_s = remote_read_timeout(text, sources)
-    started = time.perf_counter()
+    connect_s, read_s = search_timeouts()
+    if needs_longer_lookup(text):
+        read_s = max(read_s, DIRECT_READ_S)
     try:
-        status, raw = _http_post(
-            url, {"q": text, "sources": list(sources)}, connect_s, read_s
-        )
-    except Exception as exc:
-        _remote_fail(type(exc).__name__, started)
+        status, raw = _http_post(url, {"q": text}, connect_s, read_s)
+    except Exception:
         return None
     if status != 200:
-        _remote_fail("HTTPError", started)
         return None
     return _valid_search(raw)
 
@@ -205,7 +172,6 @@ def lookup_for_brain(
     local=None,
     limit: int | None = None,
     deadline: float | None = None,
-    sources=(),
 ) -> dict:
     """pi4 chat search. Remote pi2 first, then the local lookup if pi2 is down.
 
@@ -214,19 +180,19 @@ def lookup_for_brain(
     """
     local_fn = local or lookup_web
     if remote_search_enabled():
-        found = lookup_remote(query, sources)
+        found = lookup_remote(query)
         if found is not None:
             copied = dict(found)
             copied["via"] = "pi2"
             return copied
     if deadline is not None and deadline - time.monotonic() < 1.5:
         failed = {"status": "failed", "sources": [], "context": "", "via": "budget"}
-        line = miss(query, sources)
+        line = direct_miss(query)
         if line:
             failed["answer"] = line
         return failed
-    if local_fn is lookup_web:
-        result = local_fn(query, limit=limit, sources=sources)
+    if limit is not None and local_fn is lookup_web:
+        result = local_fn(query, limit=limit)
     else:
         result = local_fn(query)
     if isinstance(result, dict):

@@ -1,0 +1,11 @@
+[Unit]
+Description=BerryMind status snapshot mirror (every 5 minutes, 7:00 AM-8:00 PM America/Los_Angeles, 1 minute after the collector)
+
+[Timer]
+OnCalendar=*-*-* 07..19:01/5:00 America/Los_Angeles
+AccuracySec=30s
+Persistent=false
+Unit=berrymind-status-mirror.service
+
+[Install]
+WantedBy=timers.target

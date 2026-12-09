@@ -17,7 +17,7 @@ _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$")
 _KV = re.compile(r"^(type|title)\s*:\s*(\S.*?)\s*$", re.I)
-_KINDS = {"bar", "line", "scatter", "pie"}
+_KINDS = {"bar", "line", "scatter"}
 _POINTS = 81
 
 
@@ -144,11 +144,6 @@ def _series(kind: str, headers: list[str], rows: list[list[str]]) -> list[dict]:
                 "y": [_float(row[1]) for row in rows],
             }
         ]
-    if kind == "pie":
-        cells = [row[1] for row in rows]
-        if not all(_is_number(cell) for cell in cells):
-            raise ValueError("pie values")
-        return [{"type": "pie", "labels": labels, "values": [_float(c) for c in cells]}]
     mode = "lines" if kind == "line" else ""
     data = []
     for index in range(1, len(headers)):

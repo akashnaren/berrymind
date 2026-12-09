@@ -10,7 +10,6 @@ from __future__ import annotations
 import ast
 import math
 import re
-from difflib import get_close_matches
 
 _MAX_EXPRESSIONS = 3
 _MAX_OPERAND = 1e15
@@ -18,7 +17,7 @@ _MAX_EXPONENT = 10
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _PHONE = re.compile(r"\d{2,4}(?:-\d{2,4})+")
 _PERCENT_OF = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)\s+of\s+(\d+(?:\.\d+)?)",
+    r"(\d+(?:\.\d+)?)\s*%\s+of\s+(\d+(?:\.\d+)?)",
     re.I,
 )
 _ALLOWED = set("0123456789+-*/%^×÷()., \t")
@@ -198,32 +197,16 @@ def notes_for(text: str) -> str | None:
     return "\n".join(lines)
 
 
-_FRAME = (
-    "what",
-    "whats",
-    "what's",
-    "is",
-    "calculate",
-    "compute",
-    "solve",
-    "evaluate",
-    "how",
-    "much",
-    "calc",
+_ASK = re.compile(
+    r"^(?:what(?:'s|\s+is)|calculate|compute|solve|evaluate|how\s+much\s+is)\s+",
+    re.I,
 )
-_LEAD = re.compile(r"^((?:[^\W\d_']+(?:'s)?\s+){1,4})(?=[\d(.-])")
 _PERCENT_WORD = re.compile(r"(\d)\s*(?:percent|per\s*cent)\b", re.I)
 
 
 def answer(text: str) -> str | None:
     """'17% of 340' or 'what is 12*4' alone on the line: the sum, with no model."""
-    core = " ".join((text or "").split())
-    lead = _LEAD.match(core)
-    if lead and all(
-        get_close_matches(w.lower(), _FRAME, 1, 0.7) for w in lead[1].split()
-    ):
-        core = core[lead.end() :]
-    core = core.strip(" ?!.=")
+    core = _ASK.sub("", " ".join((text or "").split())).strip(" ?!.=")
     core = _PERCENT_WORD.sub(r"\1%", core)
     expr = _percent_product(core)
     if not core or not all(char in _ALLOWED for char in expr):

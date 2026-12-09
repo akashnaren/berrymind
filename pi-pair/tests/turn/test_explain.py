@@ -23,6 +23,7 @@ _ROWS = (
     ("Explain what a Raspberry Pi is", "high", 512, False, 512),
     ("What is 2+2?", "medium", 256, False, 256),
     ("latest Nvidia stock price", "medium", 256, False, 256),
+    ("What is the latest news?", "medium", 256, False, 256),
     ("hi", "medium", 256, False, 256),
     ("What are the top 5 programming languages?", "medium", 256, False, 256),
     ("Explain the steps to boil an egg", "medium", 256, False, 256),

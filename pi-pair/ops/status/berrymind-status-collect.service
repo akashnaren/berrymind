@@ -1,0 +1,15 @@
+[Unit]
+Description=BerryMind daytime status sample
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/berrymind/pi-pair/ops/status/collect.py
+Environment=PI_PAIR_PEERS=%h/berrymind/pi-pair/peers.json
+Environment=PI_PAIR_NAME=pi4
+Environment=PI_PAIR_STATUS_DIR=%h/berrymind/pi-pair/data/status
+Nice=10
+TimeoutStartSec=60
+
+[Install]
+WantedBy=default.target

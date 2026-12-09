@@ -9,11 +9,11 @@ from __future__ import annotations
 import time
 import unittest
 
-from pair.search import providers as search
+from pair.search import lookup as search
 from pair.search.answer import (
-    NO_FACT,
     cite_sources,
     explains,
+    extract_fact,
     limit_sentences,
     pick_place,
     rank_pages,
@@ -122,8 +122,10 @@ class Cited(unittest.TestCase):
     }
 
     def test_retrieved_notes_are_summarized_with_sources_not_dropped(self):
+        headlines = "- Milk prices fall (DairyReporter)\n- Dairy outlook (https://www.example.org/x)"
         for reply, expected in (
-            ("", NO_FACT),
+            ("", headlines),
+            ("I couldn't find that.", headlines),
             (
                 "Milk prices are falling.",
                 "Milk prices are falling.\n\nSources: DairyReporter, example.org",
@@ -190,6 +192,21 @@ class Ranking(unittest.TestCase):
                 self.assertEqual(
                     rank_pages(pages, subject, phrase, query)["title"], expected
                 )
+
+    def test_a_measure_prefers_the_sentence_with_a_number_and_unit(self):
+        extract = (
+            "The speed of light is a constant. "
+            "The speed of light in vacuum is 299792458 m/s. "
+            "Speed matters."
+        )
+        self.assertEqual(
+            extract_fact("speed of light", extract, True),
+            "The speed of light in vacuum is 299792458 m/s.",
+        )
+        self.assertEqual(
+            extract_fact("speed of light", extract, False),
+            "The speed of light is a constant.",
+        )
 
 
 class Geocoding(unittest.TestCase):
