@@ -1,30 +1,47 @@
 # BerryMind
 
-BerryMind is a AI chat platform I run on three Raspberry Pis.
+A private AI chat service that runs on three Raspberry Pi boards, with no GPU.
 
-## Why I built it
+## Overview
 
-I was curious whether AI can run on super cheap boards and stay useful. 
+BerryMind tests whether small language models can stay useful on inexpensive hardware. Three Raspberry Pi boards sit in one 3D-printed vertical rack and talk over a private [Tailscale](https://tailscale.com/) network. A lightweight router sends each request to the board best suited to handle it.
 
-## The boards I had
+Large AI chat stacks usually depend on NVIDIA GPUs and NVIDIA serving software for request routing and model hosting. Raspberry Pi boards have no such GPU, so BerryMind provides a simpler router and model server for this hardware.
 
-I had three Raspberry Pis:
-pi4	about 8 GB, pi3	about 1 GB, pi2	about 1 GB	
+## Hardware
 
-I put all three boards in one vertical 3D Printed Server Rack Enclosure and connected them over a private network with Tailscale.
+| Board | Memory |
+| --- | --- |
+| Raspberry Pi 4 | About 8 GB |
+| Raspberry Pi 3 | About 1 GB |
+| Raspberry Pi 2 | About 1 GB |
 
-## Running AI without a GPU
+## Demo
 
-Most AI chat apps run on NVIDIA graphics cards and two kinds of NVIDIA software. The first is a **router**, NVIDIA PAIR, that connects several computers and sends each request to the one best able to handle it. The second is an **AI server**, NVIDIA Triton, that manages the line of waiting requests and keeps models loaded and ready. Both need an NVIDIA graphics card, and a Raspberry Pi has none. So I built my own simpler versions of those NVIDIA software stacks for Raspberry Pi.
+| Service | Link |
+| --- | --- |
+| Chat | [rpi-pi4.taild6c87d.ts.net](https://rpi-pi4.taild6c87d.ts.net/) |
+| API docs | [rpi-pi4.taild6c87d.ts.net/docs](https://rpi-pi4.taild6c87d.ts.net/docs) |
 
-## Try it
+![3D-printed vertical rack with three Raspberry Pi boards](docs/rack/rack-hero.jpg)
 
-Chat: [rpi-pi4.taild6c87d.ts.net](https://rpi-pi4.taild6c87d.ts.net/)
+## Documentation
 
-API: [rpi-pi4.taild6c87d.ts.net/docs](https://rpi-pi4.taild6c87d.ts.net/docs)
+Setup and design notes are in [`pi-pair/docs`](pi-pair/docs):
 
-![3D-printed vertical rack with three Raspberry Pis](docs/rack/rack-hero.jpg)
+| Topic | File |
+| --- | --- |
+| Architecture | [`ARCHITECTURE.md`](pi-pair/docs/ARCHITECTURE.md) |
+| API | [`API.md`](pi-pair/docs/API.md) |
+| Deployment | [`DEPLOY.md`](pi-pair/docs/DEPLOY.md) |
+| Operations | [`OPERATIONS.md`](pi-pair/docs/OPERATIONS.md) |
+| Datasets | [`DATASETS.md`](pi-pair/docs/DATASETS.md) |
+| Training | [`TRAIN.md`](pi-pair/docs/TRAIN.md) |
 
-![Front ports, USB Wi-Fi adapters, and antennas](docs/rack/rack-front.jpg)
+## Development
 
-![Top view of the rack enclosure](docs/rack/rack-top.jpg)
+```bash
+make check
+```
+
+This runs linting, the Python and web tests, and the web build check.
