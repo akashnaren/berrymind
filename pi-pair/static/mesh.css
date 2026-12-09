@@ -5,6 +5,9 @@
 .visible {
     visibility: visible
 }
+.fixed {
+    position: fixed
+}
 .block {
     display: block
 }

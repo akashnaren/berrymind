@@ -6,7 +6,6 @@ const SEAM: Surface = [0.055, 0.062, 0.08, 0];
 const HOLE: Surface = [0.02, 0.02, 0.025, 0];
 const METAL: Surface = [0.74, 0.76, 0.79, 0.7];
 const PLASTIC: Surface = [0.04, 0.042, 0.048, 0.8];
-const LED: Surface = [0.25, 0.95, 0.42, 0];
 const WIRE_RED: Surface = [0.72, 0.1, 0.1, 0.3];
 const WIRE_WHITE: Surface = [0.86, 0.86, 0.86, 0.3];
 const INTERIOR: Surface = [0.14, 0.155, 0.19, 0.02];
@@ -55,12 +54,8 @@ const TRAYS: readonly Tray[] = [
   { top: 0.7, bottom: 0.965, inset: 0.17, portRow: 0.8, covered: true },
 ];
 
-type Antenna = { yaw: number; pitch: number; length: number };
-type Dongle = { yaw: number; pitch: number; led: boolean; antenna?: Antenna };
-
-const WIFI_ADAPTER: Dongle = { yaw: 0.12, pitch: -0.04, led: false, antenna: { yaw: 0.35, pitch: 0.5, length: 0.095 } };
-
-const DONGLES: readonly Dongle[] = [{ yaw: 0.1, pitch: 0, led: true }, WIFI_ADAPTER, WIFI_ADAPTER];
+const WIFI_ADAPTER = { yaw: 0.12, pitch: -0.04, antenna: { yaw: 0.35, pitch: 0.5, length: 0.095 } } as const;
+const TUBE_SIDES = 16;
 
 function slot(mesh: Mesh, face: Face, u0: number, u1: number, v0: number, v1: number): void {
   const at = (u: number, v: number): Vec3 => [
@@ -180,25 +175,24 @@ function addPort(mesh: Mesh, cx: number, cy: number, width: number, height: numb
   }
 }
 
-function addDongle(mesh: Mesh, origin: Vec3, spec: Dongle): void {
+function addWifiAdapter(mesh: Mesh, origin: Vec3): void {
+  const spec = WIFI_ADAPTER;
   const frame = frameFromYawPitch(origin, spec.yaw, spec.pitch);
   const plug = 0.012;
   const body = 0.034;
   mesh.orientedBox(frame, [0, 0, plug / 2], [0.012, 0.0045, plug], METAL);
   mesh.orientedBox(frame, [0, 0, plug + body / 2], [0.018, 0.008, body], PLASTIC);
-  if (spec.led) mesh.orientedBox(frame, [-0.0055, 0.0042, plug + 0.007], [0.0022, 0.0006, 0.0022], LED);
-  if (!spec.antenna) return;
   const joint = place(frame, [0, 0, plug + body]);
   const hinge = place(frame, [0, 0, plug + body + 0.006]);
-  mesh.tube(joint, hinge, 0.0042, PLASTIC, 10, false, false);
+  mesh.tube(joint, hinge, 0.0042, PLASTIC, TUBE_SIDES, false, true);
   const antennaFrame = frameFromYawPitch(hinge, spec.antenna.yaw, spec.antenna.pitch);
-  mesh.tube(hinge, place(antennaFrame, [0, 0, spec.antenna.length]), 0.0036, PLASTIC, 10, true, true);
+  mesh.tube(hinge, place(antennaFrame, [0, 0, spec.antenna.length]), 0.0036, PLASTIC, TUBE_SIDES, true, true);
 }
 
 function addTrays(mesh: Mesh): void {
   const face = TOWER.d;
   const front = face + TRAY_LIFT;
-  TRAYS.forEach((tray, index) => {
+  for (const tray of TRAYS) {
     const x0 = TOWER.w * tray.inset;
     const x1 = TOWER.w * 0.97;
     const top = TOWER.h * (1 - tray.top);
@@ -214,11 +208,8 @@ function addTrays(mesh: Mesh): void {
     addPort(mesh, portX(0.573), portY, 0.0135, 0.0155, 2);
     addPort(mesh, portX(0.844), portY, 0.0135, 0.0155, 2);
 
-    const spec = DONGLES[index];
-    if (spec) {
-      const row = tray.covered ? -0.0039 : 0.0039;
-      addDongle(mesh, [portX(0.844), portY + row, front + 0.002], spec);
-    }
+    const row = tray.covered ? -0.0039 : 0.0039;
+    addWifiAdapter(mesh, [portX(0.844), portY + row, front + 0.002]);
 
     if (tray.covered) {
       mesh.box(x0 - 0.002, top - height * 0.58, front, x1 + 0.002, top + 0.001, front + 0.006, SLATE_DARK);
@@ -231,7 +222,27 @@ function addTrays(mesh: Mesh): void {
     mesh.box(flapStart, flapY, front + flapDepth - 0.0045, flapEnd, flapY + 0.0045, front + flapDepth, SLATE);
     mesh.box(flapStart, flapY, front, flapStart + 0.004, flapY + 0.0045, front + flapDepth, SLATE);
     mesh.box(flapEnd - 0.004, flapY, front, flapEnd, flapY + 0.0045, front + flapDepth, SLATE);
-  });
+  }
+}
+
+/** Corner-cutting passes round the bends of a lead while keeping both ends fixed. */
+function smooth(points: readonly Vec3[], passes: number): Vec3[] {
+  let line = [...points];
+  for (let pass = 0; pass < passes; pass += 1) {
+    const next: Vec3[] = line.slice(0, 1);
+    for (let i = 0; i < line.length - 1; i += 1) {
+      const a = line[i];
+      const b = line[i + 1];
+      if (!a || !b) continue;
+      next.push(
+        [a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25, a[2] * 0.75 + b[2] * 0.25],
+        [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75, a[2] * 0.25 + b[2] * 0.75],
+      );
+    }
+    next.push(...line.slice(-1));
+    line = next;
+  }
+  return line;
 }
 
 function addWires(mesh: Mesh): void {
@@ -242,8 +253,8 @@ function addWires(mesh: Mesh): void {
     [-0.05 + offset, 0.0016, -0.03],
     [-0.06 + offset, 0.0016, -0.07],
   ];
-  mesh.polyline(route(0), 0.0015, WIRE_RED, 6);
-  mesh.polyline(route(0.0042), 0.0015, WIRE_WHITE, 6);
+  mesh.polyline(smooth(route(0), 3), 0.0015, WIRE_RED, 10);
+  mesh.polyline(smooth(route(0.0042), 3), 0.0015, WIRE_WHITE, 10);
 }
 
 export function buildRack(): { data: Float32Array; indices: Uint16Array } {
