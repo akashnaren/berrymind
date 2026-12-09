@@ -6,18 +6,19 @@ import time
 from urllib.parse import urlparse
 
 from pair.flywheel.miss_queue import node_role
-from pair.mesh.offload import lookup_for_brain, search_wait
+from pair.mesh.offload import lookup_for_brain
 from pair.model.chat_once import warm_in_flight
 from pair.model.knobs import search_note_limit
 from pair.model.modes import mode_table
 from pair.routes.base import safe_write
 from pair.search.answer import (
+    DIRECT_BUDGET_S,
     NO_FACT,
     conflict,
     from_memory,
     ground_reply,
 )
-from pair.search.providers import keep_miss
+from pair.search.providers import budget, keep_miss
 from pair.search.retrieve import lookup_web
 from pair.turn.route import ask
 from pair.turn.shape import page_notes, search_result_text, strip_echo
@@ -58,7 +59,8 @@ def _begin_lookup(prompt: str, model: str, sources=()) -> dict:
     cap = _source_cap(model)
     holder: dict = {}
     started = time.perf_counter()
-    deadline = time.monotonic() + search_wait(prompt, sources)
+    long = budget(prompt, sources) > SEARCH_BUDGET_S
+    deadline = time.monotonic() + (DIRECT_BUDGET_S if long else SEARCH_BUDGET_S)
 
     def _lookup() -> None:
         try:
@@ -145,9 +147,6 @@ def _with_search(
         "note_chars": len(shown),
         "sources": len(sources),
     }
-    via = found.get("via")
-    if via:
-        note["trace"]["via"] = via
     _join_cancel(warm, 40, cancel)
     return messages, note
 

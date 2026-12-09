@@ -6,7 +6,7 @@
   "dataset_and_train": ["pi3"],
   "public_labels": ["pi3"],
   "remote_search_connect_timeout_s": 0.6,
-  "remote_search_read_timeout_s": 4.5,
+  "remote_search_read_timeout_s": 3,
   "hf_dataset": "akashnaren/pi-mesh-labels",
   "kaggle": "optional-stub-after-huggingface",
   "embed": ["pi3"],

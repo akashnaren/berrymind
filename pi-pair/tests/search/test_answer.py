@@ -327,7 +327,7 @@ class DirectAnswers(unittest.TestCase):
             self.assertGreater(DIRECT_BUDGET_S, SEARCH_BUDGET_S)
             self.assertGreaterEqual(DIRECT_READ_S, providers.LIVE_BUDGET)
             self.assertGreater(DIRECT_BUDGET_S, DIRECT_READ_S)
-            self.assertEqual(search_timeouts()[1], 4.5)
+            self.assertEqual(search_timeouts()[1], 3.0)
         finally:
             search._resolve = previous
 

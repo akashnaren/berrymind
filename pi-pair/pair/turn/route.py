@@ -11,8 +11,6 @@ labelled and searched for what they mean. A line that stands alone skips that ca
 
 from __future__ import annotations
 
-import re
-
 from pair.model.chat_once import chat_llamacpp, chat_ollama
 from pair.model.think import peel_think
 from pair.turn.clauses import leans
@@ -27,15 +25,6 @@ CONTEXT_CHARS = 240
 QUESTION_WORDS = 24
 
 _CLOSED = {"smalltalk": CHAT, "edit": TASK}
-# Frame words. A rewrite has to share something the turn is actually about.
-_FUNCTION = frozenset(
-    "a an the and or of to in on for it its this that these those with from by at "
-    "as be is are was were been being do does did done have has had having what "
-    "which who when where why how can could should would will shall may might "
-    "must not no nor but if then than too very just me my we our you your he him "
-    "his she her they them their there here about into over many much more most "
-    "some any please".split()
-)
 _LABEL_RULE = (
     "Label the user's message with one word.\n"
     "smalltalk: a greeting, thanks, goodbye, chit-chat, or a question about the "
@@ -132,37 +121,11 @@ def label(reply: str) -> str:
     return _CLOSED.get(word, WORLD)
 
 
-def _content_words(text: str) -> set[str]:
-    return {
-        word
-        for word in re.findall(r"[a-z0-9]+", (text or "").casefold())
-        if len(word) > 2 and word not in _FUNCTION
-    }
-
-
-def _joined(line: str, before: str) -> str:
-    """The follow-up asked again, with the previous question in front of it."""
-    previous = " ".join((before or "").split())
-    current = " ".join((line or "").split())
-    if previous and current:
-        return f"{previous} {current}"
-    return current or previous
-
-
-def standalone(reply: str, line: str, before: str = "") -> str:
-    """The rewritten question, or the line itself when the rewrite is not one.
-
-    A one-line rewrite that shares no content word with this line or the
-    previous user turn is dropped. The line is then joined to that question.
-    """
+def standalone(reply: str, line: str) -> str:
+    """The rewritten question, or the line itself when the rewrite is not one."""
     text = (reply or "").replace("*", "").strip().strip("\"'")
     ok = text and "\n" not in text and len(text.split()) <= QUESTION_WORDS
-    if not ok:
-        return line
-    anchors = _content_words(line) | _content_words(before)
-    if anchors and not (anchors & _content_words(text)):
-        return _joined(line, before)
-    return text
+    return text if ok else line
 
 
 def ask(
@@ -185,9 +148,7 @@ def route(peer, kind: str, model: str, line: str, before: str, answer: str):
                 f"Last user message: {line}"
             )
             rows = _shots(_STANDALONE_RULE, _STANDALONE_SHOTS, turn)
-            asked = standalone(
-                ask(peer, kind, model, rows, QUESTION_PREDICT), line, before
-            )
+            asked = standalone(ask(peer, kind, model, rows, QUESTION_PREDICT), line)
         rows = _shots(_LABEL_RULE, _LABEL_SHOTS, asked)
         said = label(ask(peer, kind, model, rows, LABEL_PREDICT))
         return said, asked if said == WORLD else line
