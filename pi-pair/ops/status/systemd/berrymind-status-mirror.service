@@ -1,0 +1,10 @@
+[Unit]
+Description=BerryMind status snapshot mirror (pulls the status Pi's already-public /status.json)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/pi-pair/ops/status/mirror.sh
+Environment=STATUS_SOURCE_URL=http://<pi4-host>:18080/status.json
+Nice=10
+TimeoutStartSec=30

@@ -13,6 +13,7 @@ import { compactMemory, hideMemPopSoon, holdRingTitle, refreshMemoryRing, showMe
 import { bootSplash, paintBrand } from "./ui/brand";
 import { closeModelMenu, modelMenuOpen, moveModelMenu, paintModelMode, paintThinking, paintWebSearch, setModelMenuOpen, setModelMode, setThinking, setWebSearch } from "./ui/controls";
 import { setSourcesOpen } from "./ui/panels";
+import { bindRackEntry } from "./ui/rack-entry.ts";
 import { armBarge, endVoiceMode, ensureOrb, releaseVoice, setVoiceState, toggleVoice, toggleVoiceMode } from "./voice/mode";
 import { firstSpokenSentence, whenSpeechEnds, whenSpeechPulses, whenSpeechStarts } from "./voice/speech";
 export { loadFile } from "./attach/upload";
@@ -258,3 +259,4 @@ document.addEventListener("visibilitychange", () => {
     void refresh();
   }, VISIBILITY_SETTLE_MS);
 });
+bindRackEntry();

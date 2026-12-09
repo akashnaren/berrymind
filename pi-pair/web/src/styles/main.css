@@ -1718,3 +1718,86 @@ body.voice-session {
   .stages { transition: none; }
   .sources-panel, .brand-mark, .brand-mark svg, .brand-name, .send-btn svg { transition: none; animation: none; filter: none; }
 }
+
+.status-layer:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  padding-bottom: calc(16px + var(--safe-b));
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.status-card {
+  width: min(32rem, 100%);
+  max-height: min(78dvh, 640px);
+  overflow: auto;
+  background: #121212;
+  color: var(--ink);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 20px;
+}
+
+.status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 52px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  position: sticky;
+  top: 0;
+  background: #121212;
+
+  h2 { margin: 0; font-size: 15px; font-weight: 600; }
+}
+
+#statusClose {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.status-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+
+.status-k {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.status-v, .status-note, .status-foot, .status-board p { margin: 0; }
+
+.status-v { font-size: 14px; }
+
+.status-note, .status-foot, .status-facts, .status-when { color: var(--muted); font-size: 13px; }
+
+.status-boards {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+.status-board {
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 14px;
+  background: #101010;
+
+  h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+}
+
+.status-state.up { color: var(--think); }
+.status-state.down { color: var(--warn); }

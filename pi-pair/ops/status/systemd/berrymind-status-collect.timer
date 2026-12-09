@@ -1,0 +1,11 @@
+[Unit]
+Description=BerryMind daytime status sample (every 5 minutes, 7:00 AM-8:00 PM America/Los_Angeles)
+
+[Timer]
+OnCalendar=*-*-* 07..19:0/5:00 America/Los_Angeles
+AccuracySec=30s
+Persistent=false
+Unit=berrymind-status-collect.service
+
+[Install]
+WantedBy=timers.target

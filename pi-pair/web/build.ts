@@ -78,3 +78,24 @@ await esbuild.build({
   legalComments: "none",
   format: "iife",
 });
+
+await esbuild.build({
+  entryPoints: [path.join(root, "src/status-entry.ts")],
+  bundle: true,
+  outfile: path.join(outDir, "status.js"),
+  target: "es2020",
+  minify: true,
+  legalComments: "none",
+  format: "iife",
+});
+
+await esbuild.build({
+  entryPoints: [path.join(root, "src/rack/view.ts")],
+  bundle: true,
+  outfile: path.join(outDir, "rack.js"),
+  target: "es2020",
+  minify: true,
+  legalComments: "none",
+  format: "esm",
+  loader: { ".css": "text" },
+});
