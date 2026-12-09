@@ -4,31 +4,34 @@ from __future__ import annotations
 
 import json
 import unittest
-from unittest import mock
 
 from pair.mesh.offload import search_timeouts
 from pair.routes.search import SEARCH_BUDGET_S
 from pair.search import lookup as search
-from pair.search import providers, retrieve
 from pair.search.answer import (
     DIRECT_BUDGET_S,
     DIRECT_READ_S,
+    FORECAST_MISS,
     IDENTITY,
-    MEMORY_NOTE,
-    NO_FACT,
-    from_memory,
+    LOOKUP_MISS,
+    STRUCTURED_BUDGET,
+    capital_qid,
+    direct_miss,
+    extract_fact,
     ground_reply,
     identity_line,
+    keep_direct_miss,
     news_answer,
-    noted_items,
+    news_token_cap,
     pack_results,
     pick_place,
+    quote_miss,
+    render_capital,
     render_quote,
     render_weather,
-    settle_search,
 )
-from pair.search.providers import FORECAST_MISS, QUOTE_MISS, keep_miss, miss
-from pair.search.retrieve import lookup_web
+from pair.search.lookup import lookup_web
+from pair.search.plan import understand
 
 _GEO = {
     "results": [
@@ -199,6 +202,34 @@ def _fixture_opener(request, timeout=None):
         return _Resp(json.dumps(_BTC))
     if "news.google.com" in url:
         return _Resp(_NEWS)
+    if "wikidata.org" in url:
+        if "wbsearchentities" in url:
+            return _Resp(json.dumps(_AU_SEARCH))
+        if "wbgetclaims" in url and "Q408" in url:
+            return _Resp(json.dumps(_AU_CLAIMS))
+        if "ids=Q3114" in url:
+            return _Resp(json.dumps(_AU_LABEL))
+        return _Resp("no", status=404)
+    if "wikipedia.org/w/rest.php" in url:
+        return _Resp(
+            json.dumps({"pages": [{"key": "Australia", "title": "Australia"}]})
+        )
+    if "wikipedia.org/api/rest_v1/page/summary/" in url:
+        return _Resp(
+            json.dumps(
+                {
+                    "title": "Australia",
+                    "extract": (
+                        "Australia, officially the Commonwealth of Australia, "
+                        "is a country in Oceania. Sydney is its largest city. "
+                        "Its capital is Canberra."
+                    ),
+                    "content_urls": {
+                        "desktop": {"page": "https://en.wikipedia.org/wiki/Australia"}
+                    },
+                }
+            )
+        )
     if "stooq.com" in url:
         return _Resp("no", status=404)
     raise AssertionError(url)
@@ -256,7 +287,17 @@ class DirectAnswers(unittest.TestCase):
                 "- Pi 5 board ships (The Verge, Nov 30): The board is in stores.\n"
                 "- Cluster notes (Raspberry Pi, Nov 29): A small cluster writeup.",
             ),
-            ("grounding", NO_FACT),
+            (
+                "quote miss",
+                "I couldn't get a live quote right now.\n"
+                "- Pi 5 board ships (The Verge, Nov 30)\n"
+                "- Cluster notes (Raspberry Pi, Nov 29)",
+            ),
+            (
+                "grounding",
+                "- Pi 5 board ships (The Verge, Nov 30)\n"
+                "- Cluster notes (Raspberry Pi, Nov 29)",
+            ),
             ("who are you?", IDENTITY),
         )
         try:
@@ -300,6 +341,8 @@ class DirectAnswers(unittest.TestCase):
                         )
                         titles = [item["title"] for item in found["sources"]]
                         self.assertEqual(titles.count("Pi 5 board ships"), 1)
+                    elif prompt == "quote miss":
+                        self.assertEqual(quote_miss(news["sources"]), expected)
                     elif prompt == "grounding":
                         self.assertEqual(ground_reply(invented, note), expected)
                         kept = ground_reply(
@@ -310,126 +353,261 @@ class DirectAnswers(unittest.TestCase):
                         self.assertEqual(identity_line(prompt), expected)
                         self.assertEqual(identity_line("who are you"), expected)
                         self.assertEqual(identity_line("Hi!"), "")
+                        self.assertFalse(understand(prompt).structured)
                     else:
                         raise AssertionError(prompt)
             self.assertEqual(
-                keep_miss("Fremont weather", None)["answer"], FORECAST_MISS
+                news_token_cap("raspberry pi news", {"status": "ok"}, 256), 120
             )
-            self.assertEqual(miss("latest Nvidia stock price"), QUOTE_MISS)
-            self.assertEqual(miss("raspberry pi news"), "")
+            self.assertEqual(
+                news_token_cap("What is the latest news?", {"status": "failed"}, 256),
+                256,
+            )
+            self.assertEqual(
+                keep_direct_miss("Fremont weather", None)["answer"], FORECAST_MISS
+            )
+            self.assertEqual(
+                direct_miss("latest Nvidia stock price").startswith("I couldn't"), True
+            )
+            self.assertEqual(direct_miss("raspberry pi news"), "")
             self.assertNotIn(
                 "answer",
-                keep_miss(
+                keep_direct_miss(
                     "bench height", {"status": "failed", "sources": [], "context": ""}
                 ),
             )
             self.assertGreater(DIRECT_READ_S, search_timeouts()[1])
             self.assertGreater(DIRECT_BUDGET_S, SEARCH_BUDGET_S)
-            self.assertGreaterEqual(DIRECT_READ_S, providers.LIVE_BUDGET)
+            self.assertEqual(STRUCTURED_BUDGET, 7.0)
+            self.assertGreaterEqual(DIRECT_READ_S, STRUCTURED_BUDGET)
             self.assertGreater(DIRECT_BUDGET_S, DIRECT_READ_S)
             self.assertEqual(search_timeouts()[1], 3.0)
         finally:
             search._resolve = previous
 
-    def test_a_forecast_is_cached_ten_minutes_and_a_miss_says_so(self):
+    def test_fact_cache_and_direct_miss(self):
+        previous = search._resolve
+        search._resolve = lambda host: ["8.8.8.8"]
+        rows = (
+            (
+                "What is the capital of Australia?",
+                "The capital of Australia is Canberra. (Wikidata)",
+            ),
+            ("Fremont weather", _WEATHER),
+        )
+        try:
+            for prompt, expected in rows:
+                with self.subTest(prompt):
+                    found = lookup_web(prompt, opener=_fixture_opener)
+                    self.assertEqual(found["answer"], expected)
+                    if "capital" in prompt:
+                        self.assertNotIn("Sydney", found["answer"])
+                        self.assertNotIn("Territory", found["answer"])
+                        self.assertEqual(
+                            found["sources"][0]["url"],
+                            "https://www.wikidata.org/wiki/Q3114",
+                        )
+                        self.assertFalse(understand("What is 2+2?").structured)
+            search._web_put(
+                "Fremont weather",
+                {
+                    "status": "ok",
+                    "sources": [],
+                    "context": _WEATHER,
+                    "answer": _WEATHER,
+                },
+            )
+            real = search._fetch
+
+            def boom(*args, **kwargs):
+                raise AssertionError("warm fetch")
+
+            search._fetch = boom
+            try:
+                warm = lookup_web("Fremont weather")
+            finally:
+                search._fetch = real
+                search._WEB_CACHE.clear()
+            self.assertEqual(warm["answer"], _WEATHER)
+            extract = extract_fact(
+                "capital of Australia",
+                "Sydney is its largest city. Its capital is Canberra.",
+            )
+            self.assertEqual(extract, "Its capital is Canberra.")
+        finally:
+            search._resolve = previous
+
+    def test_capital_table_and_weather_keep(self):
+        self.assertEqual(
+            render_capital("Japan", "Tokyo", "Wikidata"),
+            "The capital of Japan is Tokyo. (Wikidata)",
+        )
+        for text, kind, entity in (
+            ("capital of Australia", "capital", "Australia"),
+            ("Capital of California", "capital", "California"),
+            ("capital of the United States", "capital", "United States"),
+        ):
+            plan = understand(text)
+            self.assertEqual((plan.kind, plan.entity), (kind, entity), text)
+        self.assertNotEqual(understand("president of France").kind, "capital")
+        self.assertEqual(
+            capital_qid(
+                {
+                    "claims": {
+                        "P36": [
+                            {
+                                "rank": "normal",
+                                "mainsnak": {"datavalue": {"value": {"id": "Q262438"}}},
+                            },
+                            {
+                                "rank": "preferred",
+                                "mainsnak": {"datavalue": {"value": {"id": "Q1490"}}},
+                            },
+                        ]
+                    }
+                }
+            ),
+            "Q1490",
+        )
+
+        seen = []
+
+        def wiki_only(request, timeout=None):
+            url = request.full_url
+            seen.append(url)
+            if "wikidata.org" in url:
+                return _Resp("no", status=404)
+            if "wikipedia.org/w/rest.php" in url:
+                self.assertIn("q=Australia", url)
+                self.assertNotIn("capital", url.lower())
+                return _Resp(
+                    json.dumps({"pages": [{"key": "Australia", "title": "Australia"}]})
+                )
+            if "wikipedia.org/api/rest_v1/page/summary/" in url:
+                return _Resp(
+                    json.dumps(
+                        {
+                            "title": "Australia",
+                            "extract": (
+                                "Sydney is its largest city. Its capital is Canberra."
+                            ),
+                            "content_urls": {
+                                "desktop": {
+                                    "page": "https://en.wikipedia.org/wiki/Australia"
+                                }
+                            },
+                        }
+                    )
+                )
+            raise AssertionError(url)
+
         previous = search._resolve
         search._resolve = lambda host: ["8.8.8.8"]
         search._WEB_CACHE.clear()
-        calls = []
-
-        def fetch(url, opener, timeout, cap, data=None, pooled=True):
-            if "open-meteo" not in url:
-                raise OSError(url)
-            calls.append(timeout)
-            self.assertGreater(timeout, search.SEARCH_TIMEOUT)
-            self.assertLessEqual(timeout, providers.LIVE_BUDGET + 0.05)
-            if "geocoding-api.open-meteo.com" in url:
-                return json.dumps(_GEO).encode(), "application/json"
-            if "api.open-meteo.com" in url:
-                return json.dumps(_FORECAST).encode(), "application/json"
-            raise AssertionError(url)
-
         try:
-            with (
-                mock.patch.object(providers, "_fetch", fetch),
-                mock.patch.object(retrieve, "web_results", return_value=[]),
-            ):
+            fallback = lookup_web("What is the capital of Australia?", opener=wiki_only)
+            self.assertEqual(fallback["answer"], LOOKUP_MISS)
+            self.assertNotIn("Canberra", fallback["answer"])
+            self.assertFalse(any("wikipedia.org" in url for url in seen))
+            self.assertTrue(any("wbsearchentities" in url for url in seen))
+
+            calls = []
+
+            def fetch(url, opener, timeout, cap, data=None, pooled=True):
+                calls.append(timeout)
+                self.assertGreater(timeout, search.SEARCH_TIMEOUT)
+                self.assertLessEqual(timeout, STRUCTURED_BUDGET + 0.05)
+                if "geocoding-api.open-meteo.com" in url:
+                    return json.dumps(_GEO).encode(), "application/json"
+                if "api.open-meteo.com" in url:
+                    return json.dumps(_FORECAST).encode(), "application/json"
+                raise AssertionError(url)
+
+            real = search._fetch
+            search._fetch = fetch
+            try:
                 cold = lookup_web("Fremont weather")
                 self.assertEqual(cold["answer"], _WEATHER)
                 self.assertEqual(len(calls), 2)
                 self.assertEqual(
-                    search._WEB_CACHE["|fremont weather"][1], providers.WEATHER_TTL
+                    search._WEB_CACHE["weather|fremont weather"][1], search.WEATHER_TTL
                 )
-                self.assertEqual(lookup_web("Fremont weather")["answer"], _WEATHER)
+                warm = lookup_web("Fremont weather")
+                self.assertEqual(warm["answer"], _WEATHER)
                 self.assertEqual(len(calls), 2)
 
                 def boom(*args, **kwargs):
                     raise TimeoutError("tls")
 
-                with mock.patch.object(providers, "_fetch", boom):
-                    failed = lookup_web("Oakland weather")
-            self.assertEqual(failed["status"], "failed")
-            self.assertEqual(
-                keep_miss("Oakland weather", failed)["answer"], FORECAST_MISS
+                search._fetch = boom
+                miss = lookup_web("Oakland weather")
+            finally:
+                search._fetch = real
+            self.assertEqual(miss["answer"], FORECAST_MISS)
+            self.assertLessEqual(
+                search._WEB_CACHE["weather|oakland weather"][1], search._WEB_FAIL_TTL
             )
+
+            class _Hold:
+                made = 0
+
+            class _Sock:
+                def settimeout(self, timeout):
+                    self.timeout = timeout
+
+            class _FakeConn:
+                def __init__(self, host, timeout=None, *, pin, context=None):
+                    _Hold.made += 1
+                    self.timeout = timeout
+                    self.sock = None
+
+                def request(self, method, path, headers=None):
+                    if self.sock is None:
+                        self.sock = _Sock()
+
+                def getresponse(self):
+                    return _FakeResp()
+
+                def close(self):
+                    self.sock = None
+
+            class _FakeResp:
+                status = 200
+
+                def read(self, n=-1):
+                    return b"{}"
+
+                def getheader(self, name, default=""):
+                    if name == "Content-Type":
+                        return "application/json"
+                    return default
+
+            saved = search._PinnedHTTPSConnection
+            search._PinnedHTTPSConnection = _FakeConn
+            search._SESSIONS.clear()
+            try:
+                search._session_get(
+                    "https://api.open-meteo.com/v1/forecast?a=1", 7, 100
+                )
+                search._session_get(
+                    "https://api.open-meteo.com/v1/forecast?a=2", 7, 100
+                )
+                self.assertEqual(_Hold.made, 1)
+            finally:
+                search._PinnedHTTPSConnection = saved
+                search._SESSIONS.clear()
         finally:
             search._resolve = previous
             search._WEB_CACHE.clear()
 
-    def test_weather_pools_its_tls_session(self):
-        class _Hold:
-            made = 0
-
-        class _Sock:
-            def settimeout(self, timeout):
-                self.timeout = timeout
-
-        class _FakeConn:
-            def __init__(self, host, timeout=None, *, pin, context=None):
-                _Hold.made += 1
-                self.timeout = timeout
-                self.sock = None
-
-            def request(self, method, path, headers=None):
-                if self.sock is None:
-                    self.sock = _Sock()
-
-            def getresponse(self):
-                return _FakeResp()
-
-            def close(self):
-                self.sock = None
-
-        class _FakeResp:
-            status = 200
-
-            def read(self, n=-1):
-                return b"{}"
-
-            def getheader(self, name, default=""):
-                return "application/json" if name == "Content-Type" else default
-
-        previous = search._resolve
-        search._resolve = lambda host: ["8.8.8.8"]
-        saved = search._PinnedHTTPSConnection
-        search._PinnedHTTPSConnection = _FakeConn
-        search._SESSIONS.clear()
-        try:
-            for page in ("1", "2"):
-                search._session_get(
-                    "https://api.open-meteo.com/v1/forecast?a=" + page, 7, 100
-                )
-            self.assertEqual(_Hold.made, 1)
-        finally:
-            search._PinnedHTTPSConnection = saved
-            search._resolve = previous
-            search._SESSIONS.clear()
-
     def test_weather_retries_once_and_prewarms(self):
         previous = search._resolve
+        real_fetch = search._fetch
+        real_get = search._session_get
         search._resolve = lambda host: ["8.8.8.8"]
+        search._WEB_CACHE.clear()
         try:
-            for fails, expected in ((1, _WEATHER), (2, "")):
+            for fails, expected in ((1, _WEATHER), (2, FORECAST_MISS)):
                 with self.subTest(fails=fails):
                     state = {"n": 0}
 
@@ -452,21 +630,18 @@ class DirectAnswers(unittest.TestCase):
                             return json.dumps(_FORECAST).encode(), "application/json"
                         raise AssertionError(url)
 
+                    search._fetch = fetch
                     search._WEB_CACHE.clear()
-                    with (
-                        mock.patch.object(providers, "_fetch", fetch),
-                        mock.patch.object(retrieve, "web_results", return_value=[]),
-                    ):
-                        found = lookup_web("Fremont weather")
-                    self.assertEqual(found.get("answer", ""), expected)
+                    found = lookup_web("Fremont weather")
+                    self.assertEqual(found["answer"], expected)
             seen = []
 
             def warm(url, timeout, cap):
                 seen.append(url)
                 return b"{}", "application/json"
 
-            with mock.patch.object(providers, "_session_get", warm):
-                providers.prewarm_sessions()
+            search._session_get = warm
+            search.prewarm_sessions()
             self.assertEqual(
                 sorted(
                     host
@@ -476,63 +651,7 @@ class DirectAnswers(unittest.TestCase):
                 ["api.open-meteo.com", "geocoding-api.open-meteo.com"],
             )
         finally:
+            search._fetch = real_fetch
+            search._session_get = real_get
             search._resolve = previous
             search._WEB_CACHE.clear()
-
-
-class NotedItems(unittest.TestCase):
-    NOTES = "Page 1: Claude Monet; \u00c9douard Manet; Edgar Degas; Login"
-
-    def test_a_list_keeps_distinct_items_the_notes_name(self):
-        for reply, expected in (
-            (
-                "- Claude Monet\n- Edouard Manet - fog\n- Claude Monet\n- Pablo Picasso",
-                "- Claude Monet\n- Edouard Manet",
-            ),
-            (
-                "Painters: Edgar Degas, Claude Monet, Van Gogh",
-                "- Edgar Degas\n- Claude Monet",
-            ),
-            ("- Claude Monet\n- Pablo Picasso", NO_FACT),
-            ("- Pablo Picasso\n- Salvador Dali", NO_FACT),
-        ):
-            with self.subTest(reply):
-                self.assertEqual(noted_items(reply, self.NOTES), expected)
-
-    def test_a_page_title_is_not_an_item(self):
-        notes = self.NOTES + "; The Best Painters Of All Time"
-        reply = "- The Best Painters Of All Time\n- Edgar Degas\n- Claude Monet"
-        self.assertEqual(
-            noted_items(reply, notes, ["The Best Painters Of All Time - Blog"]),
-            "- Edgar Degas\n- Claude Monet",
-        )
-
-    def test_a_reply_the_notes_cannot_back_is_a_miss_not_source_titles(self):
-        note = {
-            "status": "ok",
-            "sources": [{"title": "Five painters", "url": "https://example.com/p"}],
-            "prompt_note": self.NOTES,
-        }
-        self.assertEqual(ground_reply("It fell in 1989.", note), NO_FACT)
-        self.assertTrue(
-            ground_reply("- Claude Monet\n- Edgar Degas", note).startswith(
-                "- Claude Monet\n- Edgar Degas"
-            )
-        )
-
-
-class FromMemory(unittest.TestCase):
-    def test_a_search_with_no_notes_answers_from_the_draft_and_says_so(self):
-        failed = {"status": "failed", "sources": [], "context": ""}
-        got, _ = settle_search(failed, 100, None, lambda: "Probably Lima.")
-        self.assertEqual(got, "Probably Lima.\n\n" + MEMORY_NOTE)
-        self.assertEqual(from_memory(""), NO_FACT)
-
-    def test_a_turn_with_no_draft_is_left_to_the_model(self):
-        failed = {"status": "failed", "sources": [], "context": ""}
-        self.assertIsNone(settle_search(failed, 100, None)[0])
-
-    def test_notes_beat_the_draft(self):
-        note = {"status": "ok", "sources": [], "context": "Lima is the capital."}
-        self.assertIsNone(settle_search(note, 100, None, lambda: "Cusco")[0])
-        self.assertEqual(ground_reply("NONE.", {**note, "prompt_note": "x"}), NO_FACT)

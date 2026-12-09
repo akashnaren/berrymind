@@ -9,9 +9,10 @@ from urllib.error import URLError
 
 import pair.search.lookup as search
 from pair.search.html_text import (
-    page_headings,
     parse_ddg_page,
+    parse_hn_search,
     parse_news_rss,
+    parse_wiki_search,
 )
 from pair.search.lookup import (
     DEFAULT_RESULTS,
@@ -20,8 +21,8 @@ from pair.search.lookup import (
     SEARCH_TIMEOUT,
     _fetch,
     _public_http,
+    lookup_web,
 )
-from pair.search.retrieve import lookup_web
 
 FIXTURE = """
 <html><body>
@@ -580,6 +581,40 @@ _NEWS = """<?xml version="1.0"?>
 </channel></rss>
 """
 
+_WIKI = json.dumps(
+    {
+        "pages": [
+            {
+                "key": "Raspberry_Pi",
+                "title": "Raspberry Pi",
+                "excerpt": 'A series of small <span class="searchmatch">computers</span>.',
+            },
+            {"key": "", "title": "", "excerpt": "skip"},
+        ]
+    }
+)
+
+_HN = json.dumps(
+    {
+        "hits": [
+            {
+                "title": "Raspberry Pi 5 notes",
+                "url": "https://example.com/pi5",
+                "story_text": "The new board shipped.",
+                "created_at": "2026-11-29T12:00:00.000Z",
+                "objectID": "11",
+            },
+            {
+                "title": "Pi cluster",
+                "url": "",
+                "story_text": "",
+                "created_at": "2026-11-28T08:30:00Z",
+                "objectID": "22",
+            },
+        ]
+    }
+)
+
 _LITE = """
 <a class="result-link" href="https://example.com/nvda">NVDA quote</a>
 <td class="result-snippet">Last close 141.20</td>
@@ -600,6 +635,22 @@ class FeedParsers(unittest.TestCase):
                 "https://news.google.com/rss/articles/nvda-1",
                 "NVDA last 142.10",
                 "Nov 30, 2026 15:04 UTC",
+            ),
+            (
+                "wiki",
+                parse_wiki_search,
+                _WIKI,
+                "https://en.wikipedia.org/wiki/Raspberry_Pi",
+                "A series of small computers.",
+                "",
+            ),
+            (
+                "hn",
+                parse_hn_search,
+                _HN,
+                "https://example.com/pi5",
+                "The new board shipped.",
+                "Nov 29, 2026 12:00 UTC",
             ),
             (
                 "ddg",
@@ -623,6 +674,10 @@ class FeedParsers(unittest.TestCase):
             self.assertNotIn("<", rows[0]["snippet"], name)
         chopped = _NEWS[: _NEWS.rfind("</item>") + len("</item>")] + "<item><title>Cut"
         self.assertEqual(len(parse_news_rss(chopped, 5, _keep, 120, 240)), 2)
+        wiki = parse_wiki_search(_WIKI, 5, _keep, 120, 240)
+        self.assertEqual(len(wiki), 1)
+        hn = parse_hn_search(_HN, 5, _keep, 120, 240)
+        self.assertEqual(hn[1]["url"], "https://news.ycombinator.com/item?id=22")
 
     def test_lookup_uses_fixture_feeds_for_the_two_live_queries(self):
         previous = search._resolve
@@ -636,52 +691,27 @@ class FeedParsers(unittest.TestCase):
                 return _Resp(_NEWS, headers={"Content-Type": "application/rss+xml"})
             if "lite.duckduckgo.com" in url:
                 return _Resp(_LITE)
+            if "hn.algolia.com" in url:
+                return _Resp(_HN, headers={"Content-Type": "application/json"})
+            if "wikipedia.org" in url:
+                return _Resp(_WIKI, headers={"Content-Type": "application/json"})
             raise AssertionError(url)
 
         try:
-            news = lookup_web("raspberry pi news", opener=opener)
-            self.assertEqual(news["status"], "ok")
-            self.assertIn("Nov 30", news["context"])
-            self.assertNotIn("news.google.com", news["context"])
-            self.assertTrue(news["answer"].startswith("- "))
-            # A quote provider that cannot reach Yahoo leaves the web to answer.
-            stock = lookup_web("latest Nvidia stock price", opener=opener)
-            self.assertEqual(stock["status"], "ok")
-            self.assertNotIn("answer", stock)
-            self.assertNotIn("example.com/login", json.dumps(stock))
+            for query in ("latest Nvidia stock price", "raspberry pi news"):
+                result = lookup_web(query, opener=opener)
+                self.assertEqual(result["status"], "ok", query)
+                blob = json.dumps(result)
+                self.assertNotIn("example.com/login", blob)
+                self.assertIn("Nov 30", result["context"])
+                self.assertNotIn("news.google.com", result["context"])
+                if "stock" in query:
+                    self.assertTrue(result["answer"].startswith("I couldn't"))
+                    self.assertNotIn("$", result["answer"])
+                    self.assertLessEqual(len(result["sources"]), 2)
+                else:
+                    self.assertGreaterEqual(len(result["sources"]), 3, query)
+                    hosts = {item["url"].split("/")[2] for item in result["sources"]}
+                    self.assertGreaterEqual(len(hosts), 2, query)
         finally:
             search._resolve = previous
-
-
-class PageReads(unittest.TestCase):
-    LIST_PAGE = (
-        "<html><body><h1>Five painters</h1><h2>1. Claude Monet</h2>"
-        "<h2>2. Edgar Degas</h2><script><h2>hidden</h2></script>"
-        "<h3>Login</h3><p>text</p></body></html>"
-    )
-
-    def test_headings_carry_the_items_without_their_numbers(self):
-        self.assertEqual(
-            page_headings(self.LIST_PAGE, 200),
-            "Five painters | Claude Monet | Edgar Degas | Login",
-        )
-        self.assertEqual(page_headings(self.LIST_PAGE, 20), "Five painters | Clau")
-
-    def test_retrieval_reads_pages_in_one_round_after_one_search(self):
-        calls = []
-
-        def opener(request, timeout=None):
-            url = request.full_url
-            calls.append(url)
-            if "lite.duckduckgo.com/lite" in url:
-                return _Resp(_many_html())
-            return _Resp(self.LIST_PAGE)
-
-        found = lookup_web("painters", opener=opener, deep=True)
-        searches = [url for url in calls if "duckduckgo.com" in url]
-        self.assertEqual(len(searches), 1)
-        self.assertIn("Claude Monet", found["context"])
-        self.assertEqual(len(found["sources"]), DEFAULT_RESULTS)
-        self.assertNotIn(
-            "Claude Monet", lookup_web("painters x", opener=opener)["context"]
-        )

@@ -116,17 +116,10 @@ def _embed(payload: dict) -> dict:
 
 
 def _images(payload: dict) -> dict:
-    """List rows when the answer listed things, else Wikipedia photo cards. This
-    route does not generate text."""
+    """Wikipedia photo cards. This route does not generate text."""
     from pair.render.images import cards
-    from pair.search.cards import list_cards
 
-    payload = payload if isinstance(payload, dict) else {}
-    sources = [s for s in payload.get("sources") or [] if isinstance(s, dict)]
-    listed = list_cards(str(payload.get("answer") or ""), sources)
-    if listed:
-        return {"ok": True, "cards": [], "list": listed}
-    found = cards(payload)
+    found = cards(payload if isinstance(payload, dict) else {})
     rows = found.get("cards") if isinstance(found, dict) else None
     if not isinstance(rows, list):
         rows = []

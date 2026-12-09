@@ -49,15 +49,3 @@ If a `Content-Security-Policy` is added later, `img-src` must allow `https://upl
   ]
 }
 ```
-
-## `pi_list`
-
-When the answer lists two or more things, `/v1/images` also returns `pi_list` and `pi_images` is empty, so the photo strip and the rows never show together. Each row is `{name, note, url, source, image}`; every field but `name` may be empty.
-
-The worker (`pair/search/cards.py`) takes the names from the answer's bullet lines or a colon list, asks each provider that has a `lookup` (the registry decides, today `wikipedia`) for the page, the note and a thumbnail, and for a row with no picture reads `og:image` from the page the search cited for that name. Work is parallel and bounded by one 3.5 s deadline. If fewer than two rows have a picture the list is dropped and the text stands alone. At most eight rows.
-
-Links and images must be `https` URLs on a named public host; anything else is blanked on pi4 before it is sent. The page draws a 56 by 56 box for every row, so a late or failed image never moves the layout; a failed image leaves the empty box. Thumbnails are the sources' own URLs and the Pis do not proxy them. If a `Content-Security-Policy` is added later, `img-src` must allow `https:`.
-
-```json
-{"pi_list": [{"name": "Mount Everest", "note": "Earth's highest mountain", "url": "https://en.wikipedia.org/wiki/Mount_Everest", "source": "Wikipedia", "image": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e7/Everest_North_Face_toward_Base_Camp_Tibet_Luca_Galuzzi_2006.jpg/330px-Everest_North_Face_toward_Base_Camp_Tibet_Luca_Galuzzi_2006.jpg"}]}
-```
