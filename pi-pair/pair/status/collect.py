@@ -15,7 +15,7 @@ from pair.mesh.health import board_thermal
 from pair.status.log import append_record, read_records
 from pair.status.public import build_public, status_dir
 from pair.status.rest import stamp
-from pair.status.sample import apply_local, peer_is_local, sample_peer
+from pair.status.sample import apply_local, apply_peer_disk, peer_is_local, sample_peer
 from pair.status.schedule import TZ, in_daytime
 
 _READ_CAP = 65536
@@ -90,6 +90,8 @@ def collect_once(
         board = sample_peer(peer, fetch)
         if is_local(peer):
             apply_local(board, metrics)
+        else:
+            apply_peer_disk(board, peer, fetch)
         board["updated_at"] = stamped
         boards.append(board)
     record = {"t": stamped, "boards": boards}
