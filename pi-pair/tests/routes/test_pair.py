@@ -26,7 +26,7 @@ from pair.routes import relay as relay_routes
 from pair.routes import search as search_routes
 from pair.routes import status as status_routes
 from pair.server import make_server
-from pair.turn.shape import GROUNDED_RULE
+from pair.turn.shape import EFFORT_HINT, GROUNDED_RULE
 from tests.support.fakes import LlamaFake, OllamaFake, _start
 from tests.support.paths import ROOT
 from tests.support.web import web_source
@@ -644,7 +644,7 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(OllamaFake.last_payload["options"]["num_ctx"], 2048)
         self.assertEqual(OllamaFake.last_payload["keep_alive"], -1)
         self.assertIsInstance(OllamaFake.last_payload["keep_alive"], int)
-        self.assertEqual(OllamaFake.last_payload["options"]["num_predict"], 128)
+        self.assertEqual(OllamaFake.last_payload["options"]["num_predict"], 256)
         self.assertEqual(OllamaFake.last_payload["options"]["num_thread"], 4)
         self.assertEqual(OllamaFake.last_payload["options"]["num_batch"], 128)
         stream = urllib.request.Request(
@@ -1128,7 +1128,7 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(self.search_calls, [prompt])
         blob = json.dumps(OllamaFake.last_payload["messages"])
         self.assertIn("a short snippet about the bench", blob)
-        self.assertNotIn("(example.com)", blob)
+        self.assertIn("(example.com)", blob)
         self.assertNotIn("https://example.com/bench", blob)
         self.assertEqual(body["pi_search"], "ok")
         self.assertEqual(body["pi_sources"][0]["url"], "https://example.com/bench")
@@ -1206,7 +1206,6 @@ class PairHttp(unittest.TestCase):
                     {"role": "user", "content": "And then?"},
                 ],
                 "stream": False,
-                "web_search": False,
             },
             {"X-Pi-Target": "auto", "X-Pi-Mesh": "on"},
         )
@@ -1566,16 +1565,25 @@ class PairHttp(unittest.TestCase):
         self.assertEqual(body["pi_sources"][0]["url"], "https://example.com/window")
         self.assertEqual(headers.get("X-Pi-Search"), "ok")
         messages = OllamaFake.last_payload["messages"]
-        self.assertEqual([row["role"] for row in messages], ["system", "user"])
-        self.assertEqual(messages[-1]["content"], prompt)
-        system = messages[0]["content"]
-        self.assertTrue(system.startswith("You are BerryMind"))
-        self.assertTrue(system.endswith(GROUNDED_RULE))
-        notes = system[: system.index(GROUNDED_RULE)]
-        self.assertLessEqual(len(notes), limit + 80)
-        self.assertIn("snippet", notes)
-        self.assertNotIn("Web search notes", system)
-        self.assertNotIn("<search>", system)
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertTrue(messages[0]["content"].startswith("You are BerryMind"))
+        self.assertEqual(messages[-1]["role"], "user")
+        content = messages[-1]["content"]
+        self.assertTrue(content.endswith("\n" + prompt))
+        self.assertTrue(content.startswith("(Context: "))
+        self.assertNotIn("Notes:", content)
+        self.assertNotIn("Web search notes", content)
+        self.assertNotIn("<search>", content)
+        self.assertIn(GROUNDED_RULE, content)
+        inner = content[len("(Context: ") : content.index(GROUNDED_RULE)].strip()
+        hint = EFFORT_HINT["medium"]
+        self.assertIn(hint, inner)
+        self.assertLessEqual(len(inner), limit)
+        self.assertIn("snippet", content)
+        self.assertLess(len(content), len(page))
+        for line in content.splitlines():
+            self.assertFalse(line.startswith("- "))
+            self.assertFalse(line.endswith(":"))
 
     def test_math_is_answered_by_the_model(self):
         prompt = (
@@ -1878,14 +1886,14 @@ class PairHttp(unittest.TestCase):
             {"X-Pi-Target": "auto", "X-Pi-Mesh": "on"},
         )
 
-    def test_a_turn_about_the_world_searches(self):
+    def test_keyword_search_on_an_explicit_ask(self):
         from pair.turn.shape import NO_RESULTS_RULE
 
         OllamaFake.posts = 0
         OllamaFake.decide_posts = 0
         prompt = "Who is Natan Weitzman from Tesla - use your tools web search"
         port = self._pi4()
-        status, _headers, body = self._mesh_post(port, prompt, {})
+        status, _headers, body = self._mesh_post(port, prompt, {"web_search": False})
         self.assertEqual(status, 200)
         self.assertIn("searching", body["pi_stages"])
         self.assertEqual(self.search_calls, [prompt])
@@ -1893,7 +1901,7 @@ class PairHttp(unittest.TestCase):
         self.assertLessEqual(OllamaFake.last_payload["options"]["temperature"], 0.3)
         self.assertEqual(OllamaFake.last_payload["options"]["num_ctx"], 2048)
         self.assertEqual(body["pi_decide"], "search")
-        self.assertEqual(body["pi_decide_source"], "user")
+        self.assertEqual(body["pi_decide_source"], "keyword")
         self.assertEqual(body["pi_search_query"], prompt)
         self.assertEqual(OllamaFake.decide_posts, 0)
         self.assertEqual(OllamaFake.posts, 1)
@@ -1946,6 +1954,7 @@ class PairHttp(unittest.TestCase):
                     "messages": [{"role": "user", "content": prompt}],
                     "stream": True,
                     "pi_mesh": "on",
+                    "web_search": False,
                 }
             ).encode(),
             headers={
@@ -1962,7 +1971,7 @@ class PairHttp(unittest.TestCase):
         finals = [
             item
             for item in _sse_payloads(raw)
-            if item.get("pi_decide_source") == "user"
+            if item.get("pi_decide_source") == "keyword"
         ]
         self.assertEqual(finals[-1]["pi_decide"], "search")
         self.assertEqual(self.search_calls, [prompt])

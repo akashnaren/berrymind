@@ -15,6 +15,7 @@ from pair.render.charts import render_chart, with_headers
 from pair.render.documents import render_document
 from pair.server import Handler
 from pair.turn.abilities import clean_reply, parse_fences, settle_blocks, tool_notes
+from pair.turn.search_ask import explicit_search
 from pair.turn.shape import (
     PERSONA,
     sample_turns,
@@ -302,6 +303,10 @@ class FileAndChart(unittest.TestCase):
 
 class LocalAnswers(unittest.TestCase):
     def test_arithmetic_and_memory_skip_search(self):
+        prompts = (
+            "What is 1234 + 5678 - 999?",
+            "What is 15% of 2340?",
+        )
         calls = []
 
         def search(query):
@@ -346,6 +351,8 @@ class LocalAnswers(unittest.TestCase):
             ),
         )
         self.assertEqual(calls, [])
+        for prompt in (*prompts, chained, cactus):
+            self.assertFalse(explicit_search(prompt), prompt)
 
 
 if __name__ == "__main__":

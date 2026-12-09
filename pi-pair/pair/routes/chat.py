@@ -29,14 +29,12 @@ from pair.routes.status import _claim_wait, listed_chat_models
 from pair.search.answer import (
     identity_line,
     settle_search,
+    topic_note,
 )
-from pair.search.providers import answers_alone
-from pair.search.tables import chart_reply
 from pair.turn.abilities import tail_hints
 from pair.turn.intent import CHAT, decide
 from pair.turn.moderate import moderate
-from pair.turn.route import route
-from pair.turn.search_ask import preferred_sources, web_search_request
+from pair.turn.search_ask import web_search_request
 from pair.turn.shape import (
     GROUNDED_RULE,
     NO_RESULTS_RULE,
@@ -44,7 +42,6 @@ from pair.turn.shape import (
     SMALLTALK_TEMPERATURE,
     explanation_limit,
     grounded_messages,
-    prompt_tokens,
     shape_messages,
     smalltalk_messages,
     structure_hint,
@@ -195,41 +192,26 @@ class ChatRoutes:
         self._decide_source = ""
         self._decide_label = ""
         self._search_query = ""
-        self._draft = None
-        self._sources = ()
         self._usage = {}
         self._ttft_ms = 0
         self._queue_t0 = None
         self._smalltalk = False
-        self._path = ""
-        self._trace: dict = {}
-        self._prompt_tokens = 0
 
-    def _arm_search(self, decision, mesh: bool) -> bool:
+    def _arm_search(self, decision, force: bool, mesh: bool) -> bool:
         """Search a fresh fact or an explicit ask. Chat stays local."""
         if not mesh or not decision.search:
             return False
-        self._decide_source = "user"
+        self._decide_source = "user" if force else "keyword"
         self._decide_label = "search"
-        self._search_query = decision.query
+        self._search_query = decision.plan.query
         return True
 
     def _shape(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
         """The prompt the model sees. Small talk gets only its own line."""
-        shaped = self._shaped(
-            rows, prompt, knobs, effort, search_note, hints, facts, summary
-        )
-        self._prompt_tokens = prompt_tokens(shaped)
-        return shaped
-
-    def _shaped(self, rows, prompt, knobs, effort, search_note, hints, facts, summary):
         if self._smalltalk:
             return smalltalk_messages(prompt)
-        if self._searched:
-            # Earlier turns are not a source of world facts for a lookup.
-            return grounded_messages(
-                self._search_query or prompt, _prompt_note(search_note)
-            )
+        if topic_note(search_note):
+            return grounded_messages(prompt, search_note.get("prompt_note") or "")
         return shape_messages(
             rows,
             prompt,
@@ -244,11 +226,6 @@ class ChatRoutes:
     def _stamp_decide(self, payload: dict) -> None:
         if self._public():
             return
-        payload["pi_trace"] = {
-            "path": self._path or self._decide_label or "model",
-            **self._trace,
-            "prompt_tokens": 0 if self._path else self._prompt_tokens,
-        }
         source = getattr(self, "_decide_source", "") or ""
         label = getattr(self, "_decide_label", "") or ""
         if not source or not label:
@@ -435,7 +412,6 @@ class ChatRoutes:
             return
         try:
             force_search = web_search_request(data)
-            self._sources = preferred_sources(data)
         except ValueError as error:
             self._error(str(error), status=400)
             return
@@ -512,42 +488,24 @@ class ChatRoutes:
             if isinstance(message, dict) and message.get("role", "user") == "user"
         ]
         prior_turn = len(asked) > 1
-        said = [
-            message_text(message.get("content"))
-            for message in messages
-            if isinstance(message, dict) and message.get("role") == "assistant"
-        ]
-        who = identity_line(prompt)
         decision = decide(
             prompt,
             forced=force_search,
             prior=prior_turn,
             before=asked[-2] if prior_turn else "",
-            answer=said[-1] if said else "",
-            route=None
-            if who
-            else lambda line, before, answer: route(
-                peer, kind, model, line, before, answer
-            ),
         )
-        do_search = self._arm_search(decision, mesh)
+        do_search = self._arm_search(decision, force_search, mesh)
         temperature = _cap_temperature(temperature, do_search)
-        if who or decision.local:
-            grounded = who or decision.local
+        who = identity_line(prompt)
+        if who or decision.plan.local:
+            grounded = who or decision.plan.entity
             do_search = False
-            self._path = "local"
-        elif decision.chart and do_search:
-            grounded = chart_reply(prompt, decision.chart)
-            do_search = False
-            self._path = "chart"
         elif decision.intent == CHAT and not do_search:
             # Small talk: a direct short reply. No search, facts, or history.
             self._smalltalk = True
             temperature = min(temperature, SMALLTALK_TEMPERATURE)
             max_tokens = min(int(max_tokens or SMALLTALK_PREDICT), SMALLTALK_PREDICT)
         use_model = grounded is None
-        if do_search and not answers_alone(self._search_query or prompt, self._sources):
-            self._begin_draft(peer, kind, model, self._search_query or prompt)
         slot = {"held": False, "waiting": False}
         if use_model:
             self._queue_t0 = time.perf_counter()
@@ -614,7 +572,7 @@ class ChatRoutes:
                         job=None,
                     )
                     grounded, max_tokens = settle_search(
-                        search_note, max_tokens, grounded, self._draft_text
+                        prompt, search_note, max_tokens, grounded
                     )
                 source_rows = list(outbound)
                 outbound = self._shape(

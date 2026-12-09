@@ -2,7 +2,6 @@ import type { DocCard } from "../attach/message";
 import type { HealthSnapshot } from "./presence";
 import type { ModelMode } from "./settings";
 import type { ImageCard } from "../render/images";
-import type { ListRow } from "../render/list";
 
 export type Role = "user" | "assistant";
 
@@ -33,7 +32,6 @@ export interface Turn {
   thought?: string;
   thoughtSeconds?: number;
   images?: ImageCard[];
-  list?: ListRow[];
   stopped?: boolean;
   echo?: boolean;
 }

@@ -77,7 +77,7 @@ class _Body:
         self._closed = False
 
     def read(self, amt: int = -1) -> bytes:
-        return self._response.read(None if amt < 0 else amt)
+        return self._response.read(amt)
 
     def readline(self, amt: int = -1) -> bytes:
         return self._response.readline(amt)

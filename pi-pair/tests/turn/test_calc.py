@@ -6,6 +6,7 @@ import unittest
 
 from pair.turn.abilities import settle_blocks, tool_notes
 from pair.turn.calc import evaluate_expr, fully_answers, notes_for
+from pair.turn.search_ask import explicit_search
 from pair.turn.shape import shape_messages
 
 
@@ -46,6 +47,7 @@ class CalculatorNotes(unittest.TestCase):
         notes = tool_notes(reply, search=search, prompt=prompt)
         self.assertIn("Calculator: 0.15*240+12 = 48", notes)
         self.assertEqual(calls, [])
+        self.assertFalse(explicit_search(prompt))
 
     def test_the_note_is_placed_before_the_question(self):
         prompt = "what is 847*23?"
