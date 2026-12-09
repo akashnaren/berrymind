@@ -58,11 +58,9 @@ const TRAYS: readonly Tray[] = [
 type Antenna = { yaw: number; pitch: number; length: number };
 type Dongle = { yaw: number; pitch: number; led: boolean; antenna?: Antenna };
 
-const DONGLES: readonly Dongle[] = [
-  { yaw: 0.1, pitch: 0, led: true },
-  { yaw: 0.12, pitch: -0.04, led: false, antenna: { yaw: 0.35, pitch: 0.5, length: 0.095 } },
-  { yaw: 0.15, pitch: -0.26, led: false, antenna: { yaw: 0.28, pitch: -0.08, length: 0.1 } },
-];
+const WIFI_ADAPTER: Dongle = { yaw: 0.12, pitch: -0.04, led: false, antenna: { yaw: 0.35, pitch: 0.5, length: 0.095 } };
+
+const DONGLES: readonly Dongle[] = [{ yaw: 0.1, pitch: 0, led: true }, WIFI_ADAPTER, WIFI_ADAPTER];
 
 function slot(mesh: Mesh, face: Face, u0: number, u1: number, v0: number, v1: number): void {
   const at = (u: number, v: number): Vec3 => [
@@ -238,11 +236,11 @@ function addTrays(mesh: Mesh): void {
 
 function addWires(mesh: Mesh): void {
   const route = (offset: number): Vec3[] => [
-    [-WING.w, 0.07, 0.012 + offset],
-    [-WING.w - 0.012, 0.062, 0.008 + offset],
-    [-WING.w - 0.016, 0.04, 0.004 + offset],
-    [-WING.w - 0.012, 0.014, 0.01 + offset],
-    [-WING.w - 0.024, 0.002, 0.03 + offset],
+    [-0.05 + offset, 0.06, 0.003],
+    [-0.05 + offset, 0.058, -0.012],
+    [-0.052 + offset, 0.03, -0.02],
+    [-0.05 + offset, 0.0016, -0.03],
+    [-0.06 + offset, 0.0016, -0.07],
   ];
   mesh.polyline(route(0), 0.0015, WIRE_RED, 6);
   mesh.polyline(route(0.0042), 0.0015, WIRE_WHITE, 6);
