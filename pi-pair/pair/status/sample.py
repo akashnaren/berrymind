@@ -20,6 +20,31 @@ def probe_url(peer: dict) -> str:
     return f"http://{host}:{port}{path}"
 
 
+def disk_url(peer: dict) -> str | None:
+    """Board-local root disk endpoint, served next to /health by health peers."""
+    if str(peer.get("kind") or "ollama") != "health":
+        return None
+    return probe_url(peer).removesuffix("/health") + "/disk.json"
+
+
+def apply_peer_disk(board: dict, peer: dict, fetch) -> dict:
+    """Fill disk_pct from the peer's own report. Any failure leaves it as it was."""
+    if not board.get("up"):
+        return board
+    try:
+        url = disk_url(peer)
+        if url is None:
+            return board
+        ok, body = fetch(url)
+    except Exception:
+        return board
+    if ok and isinstance(body, dict):
+        disk = metric(body.get("disk_pct"))
+        if disk is not None:
+            board["disk_pct"] = disk
+    return board
+
+
 def peer_is_local(peer: dict, *, name: str, hosts: set[str]) -> bool:
     peer_name = str(peer.get("name") or "")
     if name and peer_name == name:
