@@ -25,7 +25,9 @@ class Collector(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             wrote = collect_once(
-                peers=[{"name": "pi2", "host": "10.0.0.180", "port": 9, "kind": "health"}],
+                peers=[
+                    {"name": "pi2", "host": "10.0.0.180", "port": 9, "kind": "health"}
+                ],
                 fetch=fetch,
                 now=datetime.datetime(2026, 1, 15, 23, 0, tzinfo=PT),
                 directory=Path(tmp),

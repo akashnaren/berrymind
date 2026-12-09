@@ -11,7 +11,9 @@ from pair.status.rest import latest_rest
 PT = ZoneInfo("America/Los_Angeles")
 
 
-def _at(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime.datetime:
+def _at(
+    year: int, month: int, day: int, hour: int, minute: int = 0
+) -> datetime.datetime:
     return datetime.datetime(year, month, day, hour, minute, tzinfo=PT)
 
 

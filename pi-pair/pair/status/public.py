@@ -16,7 +16,9 @@ _NAME = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 TOP_KEYS = frozenset({"updated_at", "schedule", "rest", "boards"})
 SCHEDULE_KEYS = frozenset({"tz", "from", "to"})
 REST_KEYS = frozenset({"start", "end", "source"})
-BOARD_KEYS = frozenset({"name", "up", "services_ok", "temp_c", "disk_pct", "updated_at"})
+BOARD_KEYS = frozenset(
+    {"name", "up", "services_ok", "temp_c", "disk_pct", "updated_at"}
+)
 
 
 def status_dir() -> Path:
@@ -76,7 +78,9 @@ def build_public(records: list[dict], now: datetime.datetime) -> dict:
     )
 
 
-def status_response_bytes(now: datetime.datetime | None = None, path: Path | None = None) -> bytes:
+def status_response_bytes(
+    now: datetime.datetime | None = None, path: Path | None = None
+) -> bytes:
     """Read the collector snapshot. This does not probe the boards."""
     moment = datetime.datetime.now(TZ) if now is None else now
     file = status_dir() / "public.json" if path is None else path

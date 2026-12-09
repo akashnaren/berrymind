@@ -32,7 +32,9 @@ def _at(day: datetime.date, hour: int) -> datetime.datetime:
     return datetime.datetime(day.year, day.month, day.day, hour, 0, tzinfo=TZ)
 
 
-def scheduled_window(moment: datetime.datetime) -> tuple[datetime.datetime, datetime.datetime]:
+def scheduled_window(
+    moment: datetime.datetime,
+) -> tuple[datetime.datetime, datetime.datetime]:
     """The 8:00 PM–7:00 AM window in progress, or the one that most recently ended."""
     local = as_pacific(moment)
     if local.hour < REST_END_HOUR:
