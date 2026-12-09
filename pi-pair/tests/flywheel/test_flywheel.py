@@ -140,8 +140,8 @@ class Flywheel(unittest.TestCase):
         import pair.flywheel.miss_queue as queue
 
         original = queue.forward_row
-        queue.forward_row = lambda row, opener=None, timeout=1.5: (
-            seen.append(row) or True
+        queue.forward_row = (
+            lambda row, opener=None, timeout=1.5: seen.append(row) or True
         )
         try:
             note_exchange(
@@ -327,8 +327,8 @@ class Flywheel(unittest.TestCase):
         import pair.flywheel.miss_queue as queue
 
         original = queue.forward_feedback
-        queue.forward_feedback = lambda payload, opener=None, timeout=1.5: (
-            seen.append(payload) or True
+        queue.forward_feedback = (
+            lambda payload, opener=None, timeout=1.5: seen.append(payload) or True
         )
         try:
             result = apply_label("secret prompt", "secret answer", "up", root=data)
