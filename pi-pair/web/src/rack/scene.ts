@@ -46,9 +46,12 @@ void main() {
   vec3 v = normalize(uEye - vPos);
   vec3 key = normalize(vec3(-0.45, 0.85, 0.55));
   vec3 fill = normalize(vec3(0.7, 0.25, 0.6));
+  vec3 back = normalize(vec3(-0.35, 0.45, -0.85));
   vec3 light = mix(vec3(0.13, 0.13, 0.15), vec3(0.42, 0.46, 0.56), n.y * 0.5 + 0.5);
   light += vec3(1.0, 0.96, 0.9) * 0.62 * max(dot(n, key), 0.0);
   light += vec3(0.5, 0.6, 0.9) * 0.16 * max(dot(n, fill), 0.0);
+  light += vec3(0.6, 0.66, 0.9) * 0.3 * max(dot(n, back), 0.0);
+  light += vec3(0.85, 0.9, 1.0) * 0.22 * max(dot(n, v), 0.0);
   float grounded = mix(0.62, 1.0, smoothstep(0.0, 0.07, vPos.y));
   float gloss = vSurf.a;
   float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);

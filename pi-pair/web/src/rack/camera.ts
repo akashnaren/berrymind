@@ -4,7 +4,8 @@ import type { Vec3 } from "./mesh.ts";
 export type Pose = { yaw: number; pitch: number; dist: number };
 
 const HOME: Pose = { yaw: -0.94, pitch: 0.22, dist: 0.5 };
-const MIN_PITCH = 0.03;
+const MIN_PITCH = 0.02;
+const SPIN_RATE = 0.28;
 const MAX_PITCH = 1.5;
 const MIN_DIST = 0.2;
 const MAX_DIST = 1.2;
@@ -72,17 +73,20 @@ function multiply(a: Float32Array, b: Float32Array): Float32Array {
 export class Orbit {
   private readonly target: Pose = { ...HOME };
   private readonly shown: Pose = { ...HOME };
+  private spinning = true;
 
   get distance(): number {
     return this.target.dist;
   }
 
   rotate(dx: number, dy: number): void {
+    this.spinning = false;
     this.target.yaw -= dx * TURN_PER_PIXEL;
     this.target.pitch = Math.min(MAX_PITCH, Math.max(MIN_PITCH, this.target.pitch - dy * TURN_PER_PIXEL));
   }
 
   setDistance(dist: number): void {
+    this.spinning = false;
     this.target.dist = Math.min(MAX_DIST, Math.max(MIN_DIST, dist));
   }
 
@@ -91,14 +95,16 @@ export class Orbit {
   }
 
   reset(): void {
+    this.spinning = false;
     Object.assign(this.target, HOME);
     this.target.yaw = HOME.yaw + Math.round((this.shown.yaw - HOME.yaw) / (2 * Math.PI)) * 2 * Math.PI;
   }
 
   /** Advances the eased pose. Returns true while it is still moving. */
   step(seconds: number, snap: boolean): boolean {
+    if (this.spinning && !snap) this.target.yaw += SPIN_RATE * seconds;
     const ease = snap ? 1 : 1 - Math.exp(-seconds * SETTLE_RATE);
-    let moving = false;
+    let moving = this.spinning && !snap;
     for (const key of ["yaw", "pitch", "dist"] as const) {
       const gap = this.target[key] - this.shown[key];
       const limit = key === "dist" ? EPSILON.dist : EPSILON.angle;
