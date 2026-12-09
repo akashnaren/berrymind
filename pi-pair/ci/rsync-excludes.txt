@@ -4,6 +4,7 @@ data/shards/
 data/docs/
 data/memory/
 data/metrics.json
+data/status/
 data/canned/key_vectors.json
 data/prepared/
 data/train/
