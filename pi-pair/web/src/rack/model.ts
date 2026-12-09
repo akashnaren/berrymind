@@ -1,195 +1,171 @@
-import { Mesh, frameFromYawPitch, place, type Frame, type Rgb, type Vec3 } from "./mesh.ts";
+import { Mesh, frameFromYawPitch, place, type Surface, type Vec3 } from "./mesh.ts";
 
-const CHASSIS: Rgb = [0.42, 0.47, 0.53];
-const CAVITY: Rgb = [0.16, 0.18, 0.2];
-const SLOT: Rgb = [0.12, 0.14, 0.16];
-const PCB: Rgb = [0.1, 0.36, 0.18];
-const METAL: Rgb = [0.74, 0.76, 0.78];
-const DONGLE: Rgb = [0.06, 0.06, 0.065];
-const ANTENNA: Rgb = [0.08, 0.08, 0.085];
-const LED: Rgb = [0.2, 0.85, 0.32];
-const CABLE: Rgb = [0.05, 0.05, 0.055];
-const RED: Rgb = [0.62, 0.12, 0.11];
-const COOLER: Rgb = [0.1, 0.11, 0.12];
-const DESK: Rgb = [0.91, 0.89, 0.85];
-const WALL: Rgb = [0.89, 0.88, 0.85];
-const MONITOR: Rgb = [0.33, 0.35, 0.38];
+const SLATE: Surface = [0.3, 0.35, 0.44, 0.05];
+const SLATE_DARK: Surface = [0.19, 0.22, 0.28, 0.08];
+const SEAM: Surface = [0.055, 0.062, 0.08, 0];
+const HOLE: Surface = [0.02, 0.02, 0.025, 0];
+const METAL: Surface = [0.74, 0.76, 0.79, 0.7];
+const PLASTIC: Surface = [0.04, 0.042, 0.048, 0.8];
+const LED: Surface = [0.25, 0.95, 0.42, 0];
+const WIRE_RED: Surface = [0.72, 0.1, 0.1, 0.3];
+const WIRE_WHITE: Surface = [0.86, 0.86, 0.86, 0.3];
 
-const X0 = 0;
-const X1 = 0.094;
-const Y0 = 0.002;
-const Y1 = 0.138;
-const Z0 = 0;
-const Z1 = 0.08;
+const TOWER = { w: 0.094, d: 0.13, h: 0.197 } as const;
+const WING = { w: 0.057, d: 0.085, h: 0.183 } as const;
+const TRAY_LIFT = 0.003;
+const SKIN = 0.0003;
 
-type BayKind = "low" | "mid" | "top";
+/** Ground footprints as [minX, minZ, maxX, maxZ], used for the soft ground contact. */
+export const FOOTPRINT = {
+  tower: [0, 0, TOWER.w, TOWER.d],
+  wing: [-WING.w, 0, 0, WING.d],
+} as const;
 
-type DonglePose = {
-  yaw: number;
-  pitch: number;
-  length: number;
-  antenna: number;
-  antennaYaw: number;
-  antennaPitch: number;
-  led: boolean;
-};
+/** The camera orbits the middle of the chassis. */
+export const CENTER: Vec3 = [0.018, 0.092, 0.06];
 
-function pose(kind: BayKind): DonglePose {
-  switch (kind) {
-    case "top":
-      return { yaw: 0.28, pitch: 0.16, length: 0.034, antenna: 0.04, antennaYaw: 0.45, antennaPitch: 0.4, led: true };
-    case "mid":
-      return { yaw: 0.48, pitch: -0.04, length: 0.032, antenna: 0.062, antennaYaw: 0.62, antennaPitch: 0.12, led: false };
-    case "low":
-      return { yaw: 0.78, pitch: -0.22, length: 0.03, antenna: 0.07, antennaYaw: 0.95, antennaPitch: -0.04, led: false };
-    default: {
-      const neverKind: never = kind;
-      return neverKind;
+type Face = { origin: Vec3; u: Vec3; v: Vec3; normal: Vec3 };
+
+const WING_SIDE: Face = { origin: [-WING.w, 0, 0], u: [0, 0, 1], v: [0, 1, 0], normal: [-1, 0, 0] };
+const WING_FRONT: Face = { origin: [-WING.w, 0, WING.d], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1] };
+const TOWER_SIDE: Face = { origin: [0, 0, 0], u: [0, 0, 1], v: [0, 1, 0], normal: [-1, 0, 0] };
+
+const VENT_BANDS = [
+  [0.65, 0.85],
+  [0.34, 0.52],
+  [0.05, 0.24],
+] as const;
+
+type Tray = { top: number; bottom: number; inset: number; portRow: number; covered: boolean };
+
+const TRAYS: readonly Tray[] = [
+  { top: 0.06, bottom: 0.39, inset: 0.11, portRow: 0.7, covered: false },
+  { top: 0.4, bottom: 0.69, inset: 0.14, portRow: 0.7, covered: false },
+  { top: 0.7, bottom: 0.965, inset: 0.17, portRow: 0.8, covered: true },
+];
+
+type Antenna = { yaw: number; pitch: number; length: number };
+type Dongle = { yaw: number; pitch: number; led: boolean; antenna?: Antenna };
+
+const DONGLES: readonly Dongle[] = [
+  { yaw: 0.1, pitch: 0, led: true },
+  { yaw: 0.12, pitch: -0.04, led: false, antenna: { yaw: 0.35, pitch: 0.5, length: 0.095 } },
+  { yaw: 0.15, pitch: -0.26, led: false, antenna: { yaw: 0.28, pitch: -0.08, length: 0.1 } },
+];
+
+function slot(mesh: Mesh, face: Face, u0: number, u1: number, v0: number, v1: number): void {
+  const at = (u: number, v: number): Vec3 => [
+    face.origin[0] + face.u[0] * u + face.v[0] * v + face.normal[0] * SKIN,
+    face.origin[1] + face.u[1] * u + face.v[1] * v + face.normal[1] * SKIN,
+    face.origin[2] + face.u[2] * u + face.v[2] * v + face.normal[2] * SKIN,
+  ];
+  mesh.quad([at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)], face.normal, SEAM);
+}
+
+function frontRect(mesh: Mesh, x0: number, y0: number, x1: number, y1: number, z: number, surface: Surface): void {
+  mesh.quad([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], [0, 0, 1], surface);
+}
+
+function addVents(mesh: Mesh): void {
+  for (const z of [0.018, 0.047]) {
+    for (let row = 0; row < 30; row += 1) {
+      const y = 0.014 + row * 0.0053;
+      slot(mesh, WING_SIDE, z - 0.0042, z + 0.0042, y, y + 0.0022);
+    }
+  }
+  for (const [low, high] of VENT_BANDS) {
+    const pitch = ((high - low) * TOWER.h) / 7;
+    for (let row = 0; row < 7; row += 1) {
+      const y = low * TOWER.h + row * pitch;
+      slot(mesh, WING_FRONT, 0.008, WING.w - 0.004, y, y + pitch * 0.5);
+      slot(mesh, TOWER_SIDE, WING.d + 0.004, TOWER.d - 0.012, y, y + pitch * 0.5);
     }
   }
 }
 
-function ethernet(mesh: Mesh, x: number, y: number, z: number): void {
-  mesh.box(x, y - 0.0065, z, x + 0.015, y + 0.0065, z + 0.011, METAL);
-  mesh.box(x + 0.0022, y - 0.0042, z + 0.007, x + 0.0128, y + 0.0042, z + 0.0135, CAVITY);
-}
-
-function usb(mesh: Mesh, x: number, y: number, z: number): void {
-  mesh.box(x, y - 0.0048, z, x + 0.013, y + 0.0048, z + 0.009, METAL);
-  mesh.box(x + 0.0016, y - 0.003, z + 0.005, x + 0.0114, y + 0.003, z + 0.011, CAVITY);
-}
-
-function antenna(mesh: Mesh, origin: Vec3, yaw: number, pitch: number, length: number): void {
-  const frame = frameFromYawPitch(origin, yaw, pitch);
-  const tip = place(frame, [0, 0, length]);
-  mesh.polyline([origin, tip], 0.0017, ANTENNA, 6);
-}
-
-function addDongle(mesh: Mesh, port: Vec3, kind: BayKind): void {
-  const spec = pose(kind);
-  const frame: Frame = frameFromYawPitch(port, spec.yaw, spec.pitch);
-  mesh.orientedBox(frame, [0, 0, spec.length / 2], [0.013, 0.0055, spec.length], DONGLE);
-  if (spec.led) mesh.orientedBox(frame, [0.004, 0.0022, spec.length * 0.62], [0.0022, 0.0022, 0.0022], LED);
-  const tip = place(frame, [0, 0.002, spec.length * 0.92]);
-  antenna(mesh, tip, spec.antennaYaw, spec.antennaPitch, spec.antenna);
-}
-
-function addBay(mesh: Mesh, y0: number, y1: number, kind: BayKind): void {
-  const recess = Z1 - 0.03;
-  mesh.box(X0 + 0.006, y0 + 0.001, recess, X1 - 0.006, y1 - 0.001, Z1 - 0.017, CAVITY);
-  mesh.box(X0 + 0.014, y0 + 0.01, recess - 0.002, X1 - 0.02, y1 - 0.012, recess, PCB);
-  const mid = (y0 + y1) / 2 - 0.001;
-  const portZ = Z1 - 0.017;
-  ethernet(mesh, 0.016, mid, portZ);
-  usb(mesh, 0.036, mid, portZ);
-  usb(mesh, 0.054, mid, portZ);
-  mesh.box(0.038, y1 - 0.001, Z1 - 0.005, 0.056, y1 + 0.003, Z1 + 0.005, CHASSIS);
-  addDongle(mesh, [0.06, mid, Z1 - 0.008], kind);
-}
-
-function addShell(mesh: Mesh): void {
-  mesh.box(X0, Y0, Z0, X1, Y1, Z0 + 0.005, CHASSIS);
-  mesh.box(X0, Y0, Z0, X0 + 0.005, Y1, Z1, CHASSIS);
-  mesh.box(X1 - 0.005, Y0, Z0, X1, Y1, Z1, CHASSIS);
-  mesh.box(X0, Y0, Z0, X1, Y0 + 0.005, Z1, CHASSIS);
-  const bays: readonly (readonly [number, number, BayKind])[] = [
-    [0.012, 0.046, "low"],
-    [0.054, 0.088, "mid"],
-    [0.096, 0.13, "top"],
-  ];
-  mesh.box(X0, Y0, Z1 - 0.005, X1, bays[0]?.[0] ?? Y0, Z1, CHASSIS);
-  mesh.box(X0, bays[0]?.[1] ?? Y0, Z1 - 0.005, X1, bays[1]?.[0] ?? Y0, Z1, CHASSIS);
-  mesh.box(X0, bays[1]?.[1] ?? Y0, Z1 - 0.005, X1, bays[2]?.[0] ?? Y0, Z1, CHASSIS);
-  mesh.box(X0, bays[2]?.[1] ?? Y0, Z1 - 0.005, X1, Y1, Z1, CHASSIS);
-  for (const bay of bays) {
-    const y0 = bay[0];
-    const y1 = bay[1];
-    const kind = bay[2];
-    addBay(mesh, y0, y1, kind);
+function addPort(mesh: Mesh, cx: number, cy: number, width: number, height: number, rows: number): void {
+  const z = TOWER.d + TRAY_LIFT;
+  mesh.box(cx - width / 2, cy - height / 2, z, cx + width / 2, cy + height / 2, z + 0.002, METAL);
+  const inset = 0.0016;
+  const rowHeight = (height - inset * (rows + 1)) / rows;
+  for (let row = 0; row < rows; row += 1) {
+    const top = cy + height / 2 - inset - row * (rowHeight + inset);
+    frontRect(mesh, cx - width / 2 + inset, top - rowHeight, cx + width / 2 - inset, top, z + 0.002 + SKIN, HOLE);
   }
 }
 
-function addWing(mesh: Mesh): void {
-  const x0 = -0.032;
-  const x1 = -0.004;
-  const y0 = 0.008;
-  const y1 = 0.128;
-  const z0 = 0.006;
-  const z1 = 0.074;
-  mesh.box(x0 + 0.006, y0, z0, x1, y1, z1, SLOT);
-  mesh.box(x1 - 0.004, y0, z0, x1, y1, z1, CHASSIS);
-  mesh.box(x0, y0, z0, x0 + 0.004, y1, z0 + 0.007, CHASSIS);
-  mesh.box(x0, y0, z1 - 0.007, x0 + 0.004, y1, z1, CHASSIS);
-  mesh.box(x0, y0, z0, x1, y0 + 0.005, z1, CHASSIS);
-  mesh.box(x0, y1 - 0.005, z0, x1, y1, z1, CHASSIS);
-  const bands = [
-    { y: 0.09, rows: 5 },
-    { y: 0.052, rows: 5 },
-    { y: 0.018, rows: 4 },
-  ];
-  for (const band of bands) {
-    for (let row = 0; row < band.rows; row += 1) {
-      const y = band.y + row * 0.0048;
-      mesh.box(x0, y, z0 + 0.012, x0 + 0.004, y + 0.0023, z1 - 0.012, CHASSIS);
+function addDongle(mesh: Mesh, origin: Vec3, spec: Dongle): void {
+  const frame = frameFromYawPitch(origin, spec.yaw, spec.pitch);
+  const plug = 0.012;
+  const body = 0.034;
+  mesh.orientedBox(frame, [0, 0, plug / 2], [0.012, 0.0045, plug], METAL);
+  mesh.orientedBox(frame, [0, 0, plug + body / 2], [0.018, 0.008, body], PLASTIC);
+  if (spec.led) mesh.orientedBox(frame, [-0.0055, 0.0042, plug + 0.007], [0.0022, 0.0006, 0.0022], LED);
+  if (!spec.antenna) return;
+  const joint = place(frame, [0, 0, plug + body]);
+  const hinge = place(frame, [0, 0, plug + body + 0.006]);
+  mesh.tube(joint, hinge, 0.0042, PLASTIC, 10, false, false);
+  const antennaFrame = frameFromYawPitch(hinge, spec.antenna.yaw, spec.antenna.pitch);
+  mesh.tube(hinge, place(antennaFrame, [0, 0, spec.antenna.length]), 0.0036, PLASTIC, 10, true, true);
+}
+
+function addTrays(mesh: Mesh): void {
+  const face = TOWER.d;
+  const front = face + TRAY_LIFT;
+  TRAYS.forEach((tray, index) => {
+    const x0 = TOWER.w * tray.inset;
+    const x1 = TOWER.w * 0.97;
+    const top = TOWER.h * (1 - tray.top);
+    const bottom = TOWER.h * (1 - tray.bottom);
+    const width = x1 - x0;
+    const height = top - bottom;
+    frontRect(mesh, x0 - 0.0016, bottom - 0.0016, x1 + 0.0016, top + 0.0016, face + SKIN, SEAM);
+    mesh.box(x0, bottom, face, x1, top, front, SLATE);
+
+    const portY = top - height * tray.portRow;
+    const portX = (fraction: number): number => x0 + width * fraction;
+    addPort(mesh, portX(0.245), portY, 0.016, 0.0135, 1);
+    addPort(mesh, portX(0.573), portY, 0.0135, 0.0155, 2);
+    addPort(mesh, portX(0.844), portY, 0.0135, 0.0155, 2);
+
+    const spec = DONGLES[index];
+    if (spec) {
+      const row = tray.covered ? -0.0039 : 0.0039;
+      addDongle(mesh, [portX(0.844), portY + row, front + 0.002], spec);
     }
-  }
+
+    if (tray.covered) {
+      mesh.box(x0 - 0.002, top - height * 0.58, front, x1 + 0.002, top + 0.001, front + 0.006, SLATE_DARK);
+    }
+
+    const flapY = top - height * 0.19 - 0.0022;
+    const flapStart = x0 + width * 0.2;
+    const flapEnd = x0 + width * 0.96;
+    const flapDepth = tray.covered ? 0.011 : 0.008;
+    mesh.box(flapStart, flapY, front + flapDepth - 0.0045, flapEnd, flapY + 0.0045, front + flapDepth, SLATE);
+    mesh.box(flapStart, flapY, front, flapStart + 0.004, flapY + 0.0045, front + flapDepth, SLATE);
+    mesh.box(flapEnd - 0.004, flapY, front, flapEnd, flapY + 0.0045, front + flapDepth, SLATE);
+  });
 }
 
-function addLid(mesh: Mesh): void {
-  mesh.box(X0, Y1 - 0.004, 0.024, X1, Y1 + 0.006, Z1, CHASSIS);
-  mesh.box(X0 + 0.01, Y1 - 0.006, 0.004, X1 - 0.012, Y1 - 0.001, 0.026, PCB);
-  for (let fin = 0; fin < 6; fin += 1) {
-    const z = 0.006 + fin * 0.003;
-    mesh.box(X0 + 0.026, Y1 - 0.001, z, X1 - 0.03, Y1 + 0.014, z + 0.0015, COOLER);
-  }
-}
-
-function addLeads(mesh: Mesh): void {
-  mesh.polyline(
-    [
-      [X1 - 0.002, 0.104, 0.012],
-      [X1 + 0.03, 0.09, 0.004],
-      [X1 + 0.07, 0.04, 0.02],
-      [X1 + 0.1, 0.008, 0.05],
-    ],
-    0.0024,
-    CABLE,
-    6,
-  );
-  mesh.polyline(
-    [
-      [X1 - 0.002, 0.072, 0.018],
-      [X1 + 0.028, 0.05, 0.008],
-      [X1 + 0.06, 0.012, 0.03],
-    ],
-    0.002,
-    CABLE,
-    6,
-  );
-  mesh.polyline(
-    [
-      [-0.02, 0.05, 0.006],
-      [-0.048, 0.02, -0.004],
-      [-0.07, 0.004, 0.012],
-    ],
-    0.0016,
-    RED,
-    5,
-  );
-}
-
-function addRoom(mesh: Mesh): void {
-  mesh.box(-0.46, -0.02, -0.12, 0.7, 0, 0.55, DESK);
-  mesh.box(-0.55, 0.001, -0.16, 0.9, 0.78, -0.05, WALL);
-  mesh.box(0.42, 0, -0.04, 0.58, 0.34, 0.02, MONITOR);
+function addWires(mesh: Mesh): void {
+  const route = (offset: number): Vec3[] => [
+    [-WING.w, 0.07, 0.012 + offset],
+    [-WING.w - 0.012, 0.062, 0.008 + offset],
+    [-WING.w - 0.016, 0.04, 0.004 + offset],
+    [-WING.w - 0.012, 0.014, 0.01 + offset],
+    [-WING.w - 0.024, 0.002, 0.03 + offset],
+  ];
+  mesh.polyline(route(0), 0.0015, WIRE_RED, 6);
+  mesh.polyline(route(0.0042), 0.0015, WIRE_WHITE, 6);
 }
 
 export function buildRack(): { data: Float32Array; indices: Uint16Array } {
   const mesh = new Mesh();
-  addRoom(mesh);
-  addShell(mesh);
-  addWing(mesh);
-  addLid(mesh);
-  addLeads(mesh);
+  mesh.box(0, 0, 0, TOWER.w, TOWER.h, TOWER.d, SLATE);
+  mesh.box(-WING.w, 0, 0, 0, WING.h, WING.d, SLATE);
+  addVents(mesh);
+  addTrays(mesh);
+  addWires(mesh);
   return mesh.pack();
 }

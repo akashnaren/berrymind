@@ -19,6 +19,9 @@
   touch-action: none;
 }
 
+.rack-view canvas { cursor: grab; }
+.rack-view canvas:active { cursor: grabbing; }
+
 .rack-bar {
   position: absolute;
   top: 0;

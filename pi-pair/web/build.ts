@@ -77,7 +77,6 @@ await esbuild.build({
   minify: true,
   legalComments: "none",
   format: "iife",
-  external: ["/static/rack.js"],
 });
 
 await esbuild.build({
