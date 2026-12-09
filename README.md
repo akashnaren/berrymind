@@ -1,6 +1,6 @@
 # BerryMind
 
-A private AI chat service that runs on three Raspberry Pi boards, with no GPU.
+A self-hosted AI chat service that runs on three Raspberry Pi boards, with no GPU.
 
 ## Overview
 
