@@ -6,7 +6,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=%h/berrymind/pi-pair/ops/status/collect.py
 Environment=PI_PAIR_PEERS=%h/berrymind/pi-pair/peers.json
-Environment=PI_PAIR_NAME=pi2
+Environment=PI_PAIR_NAME=pi4
 Environment=PI_PAIR_STATUS_DIR=%h/berrymind/pi-pair/data/status
 Nice=10
 TimeoutStartSec=60

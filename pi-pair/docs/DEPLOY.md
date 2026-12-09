@@ -1,6 +1,6 @@
 # CI/CD
 
-BerryMind 1.0 checks and the pi3 sync. GitHub Actions on `ubuntu-latest` only. No Jenkins and no paid runners.
+BerryMind 1.0 checks and the manual pi3, pi2, pi4 lockstep deploy. GitHub Actions on `ubuntu-latest` only. No Jenkins and no paid runners.
 
 Two GitHub Environments keep pull-request checks away from the deploy key.
 
@@ -16,7 +16,7 @@ It runs on:
 
 | Job | What it does |
 | --- | --- |
-| lint | `ruff==0.13.2` check and `ruff format --check` on `pi-pair`, `npm run lint` and Biome (`npm run lint:js`) on `pi-pair/web`, then shellcheck on `install.sh`, `start.sh`, `mesh-hello.sh`, `ci/deploy_pi3.sh`, `ci/restart_pi3.sh`, `ci/pi3_ssh.sh`, `ci/stamp_file.sh`, and `ops/downtime/migrate.sh` |
+| lint | `ruff==0.13.2` check and `ruff format --check` on `pi-pair`, `npm run lint` and Biome (`npm run lint:js`) on `pi-pair/web`, then shellcheck on `install.sh`, `start.sh`, `mesh-hello.sh`, `ci/deploy_pi3.sh`, `ci/deploy_pis.sh`, `ci/pi_targets.sh`, `ci/restart_pi3.sh`, `ci/pi3_ssh.sh`, `ci/stamp_file.sh`, and `ops/downtime/migrate.sh` |
 | unit | `npm run build` and `npm test` in `pi-pair/web`, then `git diff --exit-code -- pi-pair/static`, then `python3 -m unittest discover -s pi-pair/tests -t pi-pair` |
 | data-stack | `pi-pair/ci/validate_data_stack.py` on `pi-pair/data`, then uploads the artifact `data-stack-validation-report` |
 
@@ -26,23 +26,24 @@ Leave **required reviewers off** on development. A reviewer rule makes every PR 
 
 `.github/workflows/cd.yml` binds the deploy job to the environment named **production**.
 
-It runs on:
+It runs only on **Run workflow** (`workflow_dispatch`) when the selected branch is `main`. There is no push trigger: a merge does not deploy. A dispatch from any other branch skips the job. Inputs: **sha** (default `main`, the current main HEAD; any commit reachable from `origin/main`) and **dry_run**.
 
-- a push to `main` (that is the merge)
-- **Run workflow** when the selected branch is `main`
+The job validates `pi-pair/data`, requires `TS_AUTHKEY` and the `PI3_*`, `PI2_*`, and `PI4_*` SSH host, user, and key secrets (empty ones fail the job before Tailscale starts), joins the tailnet with `tailscale/github-action` at `v4.2.0` (`d1b6cd204f8dceda5b3eaad7f1f767be390056cd`, client `1.94.2`), then runs `ci/deploy_pis.sh`. The action's post step logs out and stops `tailscaled`; a logout failure is a warning.
 
-A dispatch from any other branch skips the job (`github.ref == refs/heads/main`).
+`ci/deploy_pis.sh` reads `ci/pi-targets.conf` (name and remote tree per row; file order is deploy order). Secrets are `<NAME>_SSH_HOST`, `_SSH_USER`, `_SSH_KEY`, optional `_SSH_PORT`, and optional variable `<NAME>_PAIR_DIR` for the tree. The tree must end in `pi-pair`; pi4's live tree is `~/pi-pair/pi-pair`, inside an older git checkout, and `.git/` is excluded from the sync and never touched. For each Pi in order (pi3 canary, then pi2, then pi4):
 
-On main the job:
+1. Snapshot the live tree to `~/.pi-pair-rollback/<name>/` on that Pi, using the same excludes as the sync.
+2. Run the tree rsync (`-a --delete`, `ci/rsync-excludes.txt`, `DEPLOYED_SHA` excluded), then write and send `DEPLOYED_SHA` as described below.
+3. Wait up to 60 seconds for an idle `/health`, restart `pi-pair.service` (user unit, no sudo), then wait up to 120 seconds for `/health` `ok` with `commit` equal to the first 12 characters of the sha.
+4. If any step fails, restore that Pi from its snapshot, restart it, stop the run, and fail. Pis later in the list are not touched. Pis already deployed stay on the new sha.
 
-1. Validates `pi-pair/data` again. A bad fixture never reaches the tailnet. The same validation report artifact is uploaded.
-2. Requires `TS_AUTHKEY`, `PI3_SSH_HOST`, `PI3_SSH_USER`, and `PI3_SSH_KEY`. An empty required secret fails the job before Tailscale starts. The workflow does not generate a key, and it does not fall back to a key on disk.
-3. Joins the tailnet with the official action `tailscale/github-action` at `v4.2.0` (`d1b6cd204f8dceda5b3eaad7f1f767be390056cd`), Tailscale client `1.94.2`, using production secret `TS_AUTHKEY`. The ephemeral node hostname is `gh-cd-<run id>`.
-4. `rsync`s `pi-pair/` to pi3 over that tailnet. A push to `main` is a real sync. The workflow_dispatch input **dry_run** adds `rsync -n` (no writes on pi3) and still requires the secrets. The tree rsync excludes `DEPLOYED_SHA`. A non-dry-run removes the remote `DEPLOYED_SHA` with `rm -f` before that rsync, so a partial tree reads `unknown`. After the tree rsync exits 0, the runner writes `DEPLOYED_SHA` in the checkout and rsyncs that file alone, without `--delete`, with `--checksum`. A failed tree rsync writes no local stamp. A dry run does not write `DEPLOYED_SHA` and does not remove the remote stamp. pi2 and pi4 hosts are still refused.
-5. Restarts the pi3 user unit `pi-pair.service` with no sudo. The same dry run does not SSH. The restart waits up to 60 seconds for an idle `/health`, then up to 120 seconds for the new `commit`.
-6. When the job ends, the action's post step logs out of Tailscale and stops `tailscaled`. A logout failure is a warning, so the job result stays the deploy result. An ephemeral node is removed by Tailscale if that logout misses.
+After the last Pi, a final pass reads every `/health` and fails unless all three commits equal the deployed sha. `--dry-run` runs `rsync -n` against each Pi only; `--plan` prints the order offline.
 
-Required reviewers on production are optional. Add them in **Settings → Environments → production** if you want a person to approve each deploy. Leave them empty and a merge to main joins the tailnet and syncs once `TS_AUTHKEY` is set beside the SSH secrets.
+`deploy_pi3.sh` and `restart_pi3.sh` are no longer called by CD. They remain, unchanged, for a single-pi3 manual run and because their tests pin their behavior. The stamp details below apply to both scripts.
+
+Missing today: the secrets `PI2_SSH_HOST`, `PI2_SSH_USER`, `PI2_SSH_KEY`, `PI4_SSH_HOST`, `PI4_SSH_USER`, `PI4_SSH_KEY` on the production environment (and optionally `PI2_SSH_PORT`, `PI4_SSH_PORT`). Tailscale must also allow `tag:ci` to SSH to pi2 and pi4.
+
+Required reviewers on production are optional. Add them in **Settings → Environments → production** if you want a person to approve each deploy. Leave them empty and a dispatch joins the tailnet and deploys once `TS_AUTHKEY` is set beside the SSH secrets.
 
 If `TS_AUTHKEY` is empty, CD fails before Tailscale starts. Fill that secret, then re-run. Do not treat that failure as a skipped deploy.
 
